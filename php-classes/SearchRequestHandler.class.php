@@ -105,7 +105,9 @@ class SearchRequestHandler extends RequestHandler
             $matchConditions = [];
 
             if ($columns['fulltext']) {
-                $matchConditions[] = sprintf('MATCH (`%s`) AGAINST ("%s" %s)', implode('`,`', $columns['fulltext']), $escapedQuery, static::$useBoolean ? 'IN BOOLEAN MODE' : '');
+                $matchConditions[] = static::$useBoolean
+                    ? sprintf('MATCH (`%s`) AGAINST ("%s" IN BOOLEAN MODE)', implode('`,`', $columns['fulltext']), DB::escape(static::getBooleanModeQuery($query)))
+                    : sprintf('MATCH (`%s`) AGAINST ("%s")', implode('`,`', $columns['fulltext']), $escapedQuery);
             }
 
             if ($columns['like']) {
@@ -176,5 +178,44 @@ class SearchRequestHandler extends RequestHandler
             'data' => $searchResults
             ,'totalResults' => $totalResults
         ]);
+    }
+
+    /**
+     * Rewrite a user's search text so MySQL can parse it in boolean mode.
+     *
+     * Boolean mode gives `+ - < > ( ) ~ * " @` meaning, and InnoDB rejects
+     * the whole query with a syntax error when they sit where its grammar
+     * does not allow them: `jdoe@example.org`, `(draft`, `well-` or a lone
+     * `+`. The query is split into quoted phrases and whitespace-separated
+     * words:
+     *
+     * - a word of letters, digits and underscores, with at most one leading
+     *   `+ - ~ < >` and a trailing `*`, is kept as typed, so `+math -art`
+     *   and `sci*` keep their boolean meaning
+     * - any other word is quoted as a phrase, with its `"` removed, so
+     *   `jdoe@example.org` becomes `"jdoe@example.org"` and matches the
+     *   text as written
+     * - a balanced `"quoted phrase"` is kept
+     * - a word or phrase with no letter or digit in it is dropped
+     */
+    public static function getBooleanModeQuery(string $query): string
+    {
+        preg_match_all('/"[^"]*"|[^\s"]+(?:"[^\s"]*)*/u', $query, $matches);
+
+        $terms = [];
+        foreach ($matches[0] as $term) {
+            if (preg_match('/^[+\-~<>]?[\p{L}\p{N}_]+\*?$/u', $term)) {
+                $terms[] = $term;
+                continue;
+            }
+
+            $phrase = trim(str_replace('"', ' ', $term));
+
+            if (preg_match('/[\p{L}\p{N}]/u', $phrase)) {
+                $terms[] = '"'.$phrase.'"';
+            }
+        }
+
+        return implode(' ', $terms);
     }
 }
