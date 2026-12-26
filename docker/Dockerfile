@@ -73,15 +73,16 @@ RUN curl -fsSL -o /tmp/wkhtmltox.deb \
 # (record rows, navigation inputs, minified bundles, storage auth tokens,
 # single sign-on request ids) survives to the next request. APCu is
 # per-container: see README.md "Caches" for what that means with more than
-# one instance. Pinned PECL release; build deps are removed again. ---
+# one instance. Pinned PECL release. The php base image already carries
+# the build toolchain ($PHPIZE_DEPS) and keeps it, so nothing is installed or
+# purged here: purging it also removed `patch`, which composer-patches needs
+# to apply composer-patches/*.patch during `composer update` below. ---
 ARG APCU_VERSION=5.1.24
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends $PHPIZE_DEPS \
-    && pecl install "apcu-${APCU_VERSION}" \
+RUN pecl install "apcu-${APCU_VERSION}" \
     && docker-php-ext-enable apcu \
-    && apt-get purge -y --auto-remove $PHPIZE_DEPS \
-    && rm -rf /var/lib/apt/lists/* /tmp/pear \
-    && php -m | grep -qx apcu
+    && rm -rf /tmp/pear \
+    && php -m | grep -qx apcu \
+    && command -v patch
 
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
@@ -102,9 +103,11 @@ COPY --chown=www-data:www-data .build/site /opt/site/site
 # github-oauth token) avoids GitHub's unauthenticated API rate limit when
 # composer resolves the VCS repositories — the build script passes it from
 # `gh auth token` when available; never baked into a layer.
+# COMPOSER_EXIT_ON_PATCH_FAILURE: a patch in composer-patches/ that does not
+# apply fails the build instead of being skipped with a warning.
 RUN --mount=type=secret,id=composer_auth,target=/root/.composer/auth.json \
     cd /opt/site/site \
-    && COMPOSER_ALLOW_SUPERUSER=1 composer update --no-dev --no-interaction --optimize-autoloader \
+    && COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_EXIT_ON_PATCH_FAILURE=1 composer update --no-dev --no-interaction --optimize-autoloader \
     && chown -R www-data:www-data vendor
 
 # --- front controller + nginx ---
