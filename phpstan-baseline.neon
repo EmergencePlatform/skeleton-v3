@@ -435,7 +435,7 @@ parameters:
 		-
 			message: '#^Construct empty\(\) is not allowed\. Use more strict comparison\.$#'
 			identifier: empty.notAllowed
-			count: 86
+			count: 85
 			path: php-classes/ActiveRecord.class.php
 
 		-
@@ -2475,7 +2475,7 @@ parameters:
 		-
 			message: '#^Access to an undefined property Emergence\\People\\User\:\:\$Password\.$#'
 			identifier: property.notFound
-			count: 5
+			count: 2
 			path: php-classes/Emergence/People/User.php
 
 		-
@@ -4699,12 +4699,6 @@ parameters:
 			message: '#^Access to an undefined property Tag\:\:\$ID\.$#'
 			identifier: property.notFound
 			count: 6
-			path: php-classes/Tag.class.php
-
-		-
-			message: '#^Access to an undefined property Tag\:\:\$Items\.$#'
-			identifier: property.notFound
-			count: 1
 			path: php-classes/Tag.class.php
 
 		-

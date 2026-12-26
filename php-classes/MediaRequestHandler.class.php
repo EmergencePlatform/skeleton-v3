@@ -262,14 +262,10 @@ class MediaRequestHandler extends RecordsRequestHandler
             $fs = Media::getFilesystem();
             $filePath = $Media->getStoragePath($variant);
 
-            try {
-                $size = $fs->getSize($filePath);
-                $fp = $fs->readStream($filePath);
-            } catch (\League\Flysystem\FileNotFoundException) {
-                return static::throwNotFoundError('Media file could not be loaded');
-            }
+            $size = Emergence\Site\Storage::fileSize($fs, $filePath);
+            $fp = $size === null ? null : Emergence\Site\Storage::readStream($fs, $filePath);
 
-            if ($fp === false || $size === false) {
+            if ($fp === null || $size === null) {
                 return static::throwNotFoundError('Media file could not be loaded');
             }
 
@@ -446,14 +442,10 @@ class MediaRequestHandler extends RecordsRequestHandler
         $fs = Media::getFilesystem();
         $storagePath = $Media->getStoragePath();
 
-        try {
-            $size = $fs->getSize($storagePath);
-            $stream = $fs->readStream($storagePath);
-        } catch (\League\Flysystem\FileNotFoundException) {
-            return static::throwNotFoundError('Media file could not be loaded');
-        }
+        $size = Emergence\Site\Storage::fileSize($fs, $storagePath);
+        $stream = $size === null ? null : Emergence\Site\Storage::readStream($fs, $storagePath);
 
-        if ($stream === false) {
+        if ($stream === null) {
             return static::throwNotFoundError('Media file could not be loaded');
         }
 
@@ -590,9 +582,10 @@ class MediaRequestHandler extends RecordsRequestHandler
         }
 
 
-        // fetch thumbnail
+        // fetch thumbnail: one storage read when it is already stored,
+        // generated and stored first when it is not
         try {
-            $thumbPath = $Media->ensureThumbnail($maxWidth, $maxHeight, $fillColor, $cropped);
+            $thumbnailData = $Media->fetchThumbnail($maxWidth, $maxHeight, $fillColor, $cropped);
         } catch (\Exception $e) {
             // no thumbnail can be made for this media (unsupported type, source
             // missing, frame grab failed): a 404 the browser may retry later,
@@ -613,23 +606,10 @@ class MediaRequestHandler extends RecordsRequestHandler
 
 
         // dump it out
-        $fs = Media::getFilesystem();
-
-        try {
-            $size = $fs->getSize($thumbPath);
-            $stream = $fs->readStream($thumbPath);
-        } catch (\League\Flysystem\FileNotFoundException) {
-            return static::throwNotFoundError('Thumbnail could not be loaded');
-        }
-
-        if ($stream === false) {
-            return static::throwNotFoundError('Thumbnail could not be loaded');
-        }
-
         header("ETag: media-$Media->ID-$maxWidth-$maxHeight-$fillColor-$cropped");
         header("Content-Type: $Media->ThumbnailMIMEType");
-        header('Content-Length: '.$size);
-        fpassthru($stream);
+        header('Content-Length: '.strlen((string) $thumbnailData));
+        print $thumbnailData;
         exit();
     }
 

@@ -14,6 +14,7 @@ class Tag extends ActiveRecord
     public static $singularNoun = 'tag';
     public static $pluralNoun = 'tags';
     public static $collectionRoute = '/tags';
+    public static $useCache = true;
 
     public static $fields = [
         'Title' => [
@@ -424,7 +425,33 @@ class Tag extends ActiveRecord
     {
         $items = [];
 
-        foreach ($this->Items as $item) {
+        // tag items for this tag, from the shared cache when it has them; the
+        // key carries tag_items' write generation, so adding or removing an
+        // item through this instance retires it
+        $rows = null;
+        $tagId = $this->getValue('ID');
+        $cacheKey = method_exists(DB::class, 'getTableCacheGeneration')
+            ? sprintf('tags/%u/items/%s', $tagId, DB::getTableCacheGeneration(TagItem::$tableName))
+            : null;
+
+        if ($cacheKey !== null) {
+            $rows = Cache::fetch($cacheKey);
+        }
+
+        if (!is_array($rows)) {
+            $rows = TagItem::getAllRecordsByWhere(['TagID' => $tagId]);
+
+            if ($cacheKey !== null) {
+                Cache::store($cacheKey, $rows, static::$cacheTtl);
+            }
+        }
+
+        $tagItems = TagItem::instantiateRecords($rows);
+
+        // load every item's context in one query per class (or from cache)
+        static::prefetchRelated($tagItems, 'Context');
+
+        foreach ($tagItems as $item) {
             try {
                 if (!$item->Context) {
                     continue;

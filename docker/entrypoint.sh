@@ -16,6 +16,8 @@
 #   SITE_DB      database name (default: $SITE_HANDLE)
 #   DB_HOST      external MySQL host — skips the bundled server entirely
 #   CRON_EVENTS  set 0 to disable the named-cron-events scheduler (default on)
+#   PHP_OPCACHE_VALIDATE_TIMESTAMPS  set 1 to have opcache re-check changed
+#                files (bind-mounted development trees; default off)
 #   /opt/seed/*.sql.gz  (mount) — imported into $SITE_DB on first
 #                initialization of the bundled server (real site data)
 set -euo pipefail
@@ -34,6 +36,12 @@ sed -i "s/__SITE_HANDLE__/${SITE_HANDLE}/g; s/__SITE_DB__/${SITE_DB}/g" \
 if [ "${ASSUME_HTTPS:-1}" = "0" ]; then
     sed -i '/fastcgi_param HTTPS on;/d; /fastcgi_param REQUEST_SCHEME https;/d' \
         /etc/nginx/sites-available/default
+fi
+
+# opcache skips file timestamp checks in this immutable image (zz-emergence.ini);
+# turn them back on when serving a bind-mounted tree that changes under it
+if [ "${PHP_OPCACHE_VALIDATE_TIMESTAMPS:-0}" = "1" ]; then
+    echo 'opcache.validate_timestamps = 1' > /usr/local/etc/php/conf.d/zzz-opcache-validate.ini
 fi
 
 MYSQLD_ARGS=(

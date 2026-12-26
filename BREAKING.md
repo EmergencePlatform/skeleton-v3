@@ -71,6 +71,32 @@ renders on this skeleton (JarvusInnovations/emergence-skeleton#192).
   symfony 3.4 process/yaml (EOL, no PHP 8 support), and the Sencha
   apikit/hotfixes family.
 
+- **Caches persist across requests.** The runtime image ships APCu, so
+  `Cache` (and everything built on it) now outlives the request instead of
+  living in a per-request array. Rows of `$useCache` models (now including
+  `Tag`, all CMS content and people) are served from it, keyed by a per-table write
+  generation: writes through the same instance are seen at once, writes
+  from elsewhere (another instance, the CLI, direct SQL) after at most
+  `ActiveRecord::$cacheTtl` (300 s). See [docker/README.md](./docker/README.md#caches)
+  for which cache users are unsafe with more than one instance.
+- **A class opts into the row cache by declaring its own
+  `public static $useCache = true;`.** Assigning `SomeModel::$useCache`
+  without declaring it switches the inherited property on for every class
+  that shares it.
+- **Logins read the database.** `User::getByLogin()` runs inside
+  `ActiveRecord::withoutCache()` and `verifyPassword()` checks the stored
+  hash, so a password or account-level change made anywhere applies to the
+  next login at once; an existing session sees an account change made on
+  another instance or from the CLI within the cache TTL.
+- **Storage is Flysystem 3** once `emergence/php-core` is: media code goes
+  through `Emergence\Site\Storage` helpers (`read()`, `readStream()`,
+  `fileExists()`, `fileSize()`, `writeStream()`), which also still work on
+  Flysystem 1. Site code calling Flysystem methods directly on
+  `Storage::getFilesystem()` must use Flysystem 3 names (`fileExists`,
+  `writeStream`, `fileSize`, `UnableToReadFile`...).
+- **opcache does not re-check file timestamps** in the runtime image
+  (`PHP_OPCACHE_VALIDATE_TIMESTAMPS=1` restores it for bind-mounted trees).
+
 ## Mailer contract
 
 - **`IMailer::send()` and `sendFromTemplate()` return `bool`**, declared on

@@ -154,9 +154,36 @@ class ActiveRecord implements IImage
     public static $sorters = [];
 
     /**
-     * True to cache model instances in shared memory
+     * True to cache rows looked up by a single field (getByID, getByHandle,
+     * getByField) in the shared cache (APCu), across requests. A class opts
+     * in by declaring its own `public static $useCache = true;` (assigning
+     * the inherited property would switch it on for every class).
      */
     public static $useCache = false;
+
+    /**
+     * Seconds a row stays in the shared record cache. Writes through this
+     * instance invalidate it at once; this bounds how long a write made
+     * elsewhere (another instance, a CLI process) can go unseen.
+     */
+    public static $cacheTtl = 300;
+
+    /**
+     * Per-request copies of rows looked up by a single field, for every
+     * class, keyed by table then "Field:value". An entry is trusted only
+     * while no write to its table has happened since it was stored.
+     */
+    protected static $_requestRowCache = [];
+
+    /**
+     * Most rows kept per table in the per-request cache
+     */
+    public static $requestRowCacheLimit = 2000;
+
+    /**
+     * Depth of withoutCache() calls in progress
+     */
+    protected static $_bypassCacheDepth = 0;
 
     /**
      * True to track modification time/person
@@ -997,6 +1024,7 @@ class ActiveRecord implements IImage
             }
             // clear cache
             static::_invalidateRecordCaches($this->ID);
+            static::clearRequestRowCache();
             // update state
             $this->_isDirty = false;
         }
@@ -1227,6 +1255,7 @@ class ActiveRecord implements IImage
         ]);
 
         static::_invalidateRecordCaches($id);
+        static::clearRequestRowCache();
 
         return DB::affectedRows() > 0;
     }
@@ -1274,6 +1303,35 @@ class ActiveRecord implements IImage
 
     public static function getRecordByField($field, $value)
     {
+        // the per-request row cache and the shared cache are both consulted
+        // before anything that needs the database connection (quoteValue()
+        // escapes through it), so a cached lookup opens no connection
+        $cacheable = is_scalar($value);
+        $bypass = self::$_bypassCacheDepth > 0;
+
+        if ($cacheable) {
+            $requestKey = $field.':'.$value;
+            $cacheKey = static::$useCache ? static::getRecordCacheKey($field, $value) : null;
+        }
+
+        if ($cacheable && !$bypass) {
+            if (static::_hasRequestCachedRow($requestKey)) {
+                return static::_getRequestCachedRow($requestKey);
+            }
+
+            if (is_string($cacheKey)) {
+                $record = Cache::fetch($cacheKey);
+
+                // an array is the row; 0 records that no row matched
+                if (is_array($record) || $record === 0) {
+                    $record = is_array($record) ? $record : null;
+                    static::_storeRequestCachedRow($requestKey, $record);
+
+                    return $record;
+                }
+            }
+        }
+
         $query = 'SELECT * FROM `%s` WHERE `%s` = %s LIMIT 1';
         $params = [
             static::$tableName
@@ -1282,25 +1340,359 @@ class ActiveRecord implements IImage
         ];
 
         try {
-            if (static::$useCache) {
-                $cacheKey = sprintf('ar/%s/%s:%s', static::$tableName, $field, $value);
-
-                if ($record = Cache::fetch($cacheKey)) {
-                    return $record;
-                }
-            }
-
             $record = DB::oneRecord($query, $params);
-
-            if (static::$useCache && !empty($record['ID'])) {
-                static::mapDependentCacheKey($record['ID'], $cacheKey);
-                Cache::store($cacheKey, $record, 300);
-            }
-
-            return $record;
         } catch (TableNotFoundException) {
             return null;
         }
+
+        if ($cacheable) {
+            static::_storeRequestCachedRow($requestKey, $record);
+
+            if (static::$useCache && is_string($cacheKey ?? null)) {
+                if (is_array($record) && isset($record['ID']) && $record['ID'] !== '') {
+                    Cache::store($cacheKey, $record, static::$cacheTtl);
+
+                    if (!method_exists(DB::class, 'getTableCacheGeneration')) {
+                        static::mapDependentCacheKey($record['ID'], $cacheKey);
+                    }
+                } elseif (!$record && method_exists(DB::class, 'getTableCacheGeneration')) {
+                    // remember the miss too (a page config looks up a handle
+                    // that may not exist on every request); the generation in
+                    // the key retires it as soon as a row is written here
+                    Cache::store($cacheKey, 0, static::$cacheTtl);
+                }
+            }
+        }
+
+        return $record;
+    }
+
+    /**
+     * Run $fn with every single-field lookup (getByID, getByHandle,
+     * getByField) read from the database instead of either cache, for code
+     * that must see what was just written anywhere: credential checks, for
+     * one. The fresh rows still refresh both caches.
+     *
+     * @return mixed what $fn returns
+     */
+    public static function withoutCache(callable $fn)
+    {
+        self::$_bypassCacheDepth++;
+
+        try {
+            return $fn();
+        } finally {
+            self::$_bypassCacheDepth--;
+        }
+    }
+
+    /**
+     * Key for a row in the shared (cross-request) record cache, or null when
+     * the shared cache isn't usable. The key carries the table's write
+     * generation, so any write to the table made through this instance
+     * (ActiveRecord or raw SQL) retires every cached row of it at once.
+     */
+    public static function getRecordCacheKey($field, $value)
+    {
+        if (!method_exists(DB::class, 'getTableCacheGeneration')) {
+            // older emergence/php-core: legacy key, invalidated per record
+            // by _invalidateRecordCaches()
+            return sprintf('ar/%s/%s:%s', static::$tableName, $field, $value);
+        }
+
+        return sprintf('ar/%s/%s/%s:%s', static::$tableName, DB::getTableCacheGeneration(static::$tableName), $field, $value);
+    }
+
+    protected static function _requestRowCacheGeneration()
+    {
+        return method_exists(DB::class, 'getWriteGeneration') ? DB::getWriteGeneration(static::$tableName) : 0;
+    }
+
+    protected static function _hasRequestCachedRow($key)
+    {
+        $table = static::$tableName;
+
+        if (!isset(self::$_requestRowCache[$table]) || !array_key_exists($key, self::$_requestRowCache[$table]['rows'])) {
+            return false;
+        }
+
+        if (self::$_requestRowCache[$table]['generation'] !== static::_requestRowCacheGeneration()) {
+            unset(self::$_requestRowCache[$table]);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    protected static function _getRequestCachedRow($key)
+    {
+        return self::$_requestRowCache[static::$tableName]['rows'][$key];
+    }
+
+    protected static function _storeRequestCachedRow($key, $record)
+    {
+        $table = static::$tableName;
+        $generation = static::_requestRowCacheGeneration();
+
+        if (!isset(self::$_requestRowCache[$table]) || self::$_requestRowCache[$table]['generation'] !== $generation) {
+            self::$_requestRowCache[$table] = ['generation' => $generation, 'rows' => []];
+        } elseif (count(self::$_requestRowCache[$table]['rows']) >= static::$requestRowCacheLimit) {
+            return;
+        }
+
+        self::$_requestRowCache[$table]['rows'][$key] = is_array($record) ? $record : null;
+    }
+
+    /**
+     * Drop this class's table from the per-request row cache
+     */
+    public static function clearRequestRowCache()
+    {
+        unset(self::$_requestRowCache[static::$tableName]);
+    }
+
+    /**
+     * Seed the per-request row cache with full rows of this class's table
+     * (as returned by SELECT *), keyed by ID, and remember IDs looked for but
+     * not found, so later getByID() calls for any of them make no query.
+     *
+     * @param array $rows full table rows
+     * @param array $missingIds IDs that were looked up and do not exist
+     */
+    public static function primeRequestRowCache(array $rows, array $missingIds = [])
+    {
+        foreach ($rows as $row) {
+            if (isset($row['ID'])) {
+                static::_storeRequestCachedRow('ID:'.$row['ID'], $row);
+            }
+        }
+
+        foreach ($missingIds as $id) {
+            static::_storeRequestCachedRow('ID:'.$id, null);
+        }
+    }
+
+    /**
+     * Load relationships for a whole list of records in a few queries
+     * instead of one or more per record.
+     *
+     * The results land exactly where each record's own lazy load would put
+     * them, so reading `$Record->Relationship` afterwards behaves as before
+     * (same rows, same order, same read-authorization checks), minus the
+     * queries:
+     *
+     * - one-one (on the related ID) and context-parent: the related rows are
+     *   loaded with one `ID IN (...)` query per class and seeded into the
+     *   per-request row cache; each record still instantiates its own
+     *   related record on access, through the usual read checks
+     * - one-many, context-children and many-many: one query per
+     *   relationship for all records, split per record and stored on it
+     *
+     * Relationship kinds or shapes not listed (callable conditions, `link`,
+     * one-one on a field other than ID, handle) are left to load lazily.
+     *
+     * @param ActiveRecord[] $records
+     * @param string ...$relationships
+     */
+    public static function prefetchRelated(array $records, ...$relationships)
+    {
+        $groups = [];
+
+        foreach ($records as $Record) {
+            if ($Record instanceof self && $Record->_isPhantom !== true) {
+                $groups[$Record::class][] = $Record;
+            }
+        }
+
+        foreach ($groups as $className => $groupRecords) {
+            foreach ($relationships as $relationship) {
+                if ($className::_relationshipExists($relationship)) {
+                    $className::_prefetchRelationship($groupRecords, $relationship);
+                }
+            }
+        }
+    }
+
+    protected static function _prefetchRelationship(array $records, $relationship)
+    {
+        $rel = static::getStackedConfig('relationships', $relationship);
+
+        // only records that haven't loaded it yet
+        $records = array_values(array_filter($records, fn ($Record) => !array_key_exists($relationship, $Record->_relatedObjects)));
+
+        if ($records === [] || is_callable($rel['conditions'] ?? null)) {
+            return;
+        }
+
+        switch ($rel['type']) {
+            case 'one-one':
+                if (static::_isOptionSet($rel['link'] ?? null) || static::_isOptionSet($rel['conditions'] ?? null) || static::_isOptionSet($rel['order'] ?? null) || $rel['foreign'] !== 'ID') {
+                    return;
+                }
+
+                $rel['class']::_prefetchRowsByID(array_map(fn ($Record) => $Record->_getFieldValue($rel['local']), $records));
+                return;
+
+            case 'context-parent':
+                $idsByClass = [];
+
+                foreach ($records as $Record) {
+                    if (($className = $Record->_getFieldValue($rel['classField'])) && class_exists($className) && is_subclass_of($className, self::class)) {
+                        $idsByClass[$className::$tableName]['class'] = $className;
+                        $idsByClass[$className::$tableName]['ids'][] = $Record->_getFieldValue($rel['local']);
+                    }
+                }
+
+                foreach ($idsByClass as $table) {
+                    $table['class']::_prefetchRowsByID($table['ids']);
+                }
+                return;
+
+            case 'one-many':
+            case 'context-children':
+                if (isset($rel['indexField']) && is_string($rel['indexField']) && !$rel['class']::_fieldExists($rel['indexField'])) {
+                    $rel['indexField'] = false;
+                }
+
+                $values = array_values(array_unique(array_filter(array_map(fn ($Record) => $Record->_getFieldValue($rel['local']), $records), fn ($value) => $value !== null && $value !== '')));
+
+                if ($rel['type'] === 'one-many') {
+                    $foreign = $rel['foreign'];
+                    $conditions = $rel['conditions'];
+                } else {
+                    $foreign = 'ContextID';
+                    $conditions = array_merge($rel['conditions'], ['ContextClass' => $rel['contextClass']]);
+                }
+
+                $conditions[$foreign] = ['values' => $values];
+                $related = $values !== [] ? $rel['class']::getAllByWhere($conditions, ['order' => $rel['order']]) : [];
+
+                $byValue = [];
+                foreach ($related as $Related) {
+                    $key = (string) $Related->_getFieldValue($foreign);
+
+                    if ($rel['indexField']) {
+                        $byValue[$key][$Related->_getFieldValue($rel['indexField'])] = $Related;
+                    } else {
+                        $byValue[$key][] = $Related;
+                    }
+                }
+
+                foreach ($records as $Record) {
+                    $Record->_relatedObjects[$relationship] = $byValue[(string) $Record->_getFieldValue($rel['local'])] ?? [];
+                }
+
+                static::_linkFieldToRelationship($rel['local'], $relationship);
+                return;
+
+            case 'many-many':
+                if (isset($rel['indexField']) && is_string($rel['indexField']) && !$rel['class']::_fieldExists($rel['indexField'])) {
+                    $rel['indexField'] = false;
+                }
+
+                $values = array_values(array_unique(array_filter(array_map(fn ($Record) => (int) $Record->_getFieldValue($rel['local']), $records), fn ($value) => $value > 0)));
+
+                if ($values === []) {
+                    $rows = [];
+                } else {
+                    try {
+                        $rows = DB::allRecords(
+                            'SELECT Related.*, Link.`%5$s` AS `_prefetchKey` FROM `%1$s` Link JOIN `%2$s` Related ON (Related.`%3$s` = Link.%4$s) WHERE Link.`%5$s` IN (%6$s) AND %7$s %8$s',
+                            [
+                                $rel['linkClass']::$tableName
+                                ,$rel['class']::$tableName
+                                ,$rel['foreign']
+                                ,$rel['linkForeign']
+                                ,$rel['linkLocal']
+                                ,implode(',', $values)
+                                ,$rel['conditions'] ? implode(' AND ', $rel['conditions']) : '1'
+                                // same ORDER BY (or none) as each record's own query
+                                ,static::_isOptionSet($rel['order'] ?? null) ? ' ORDER BY '.implode(',', static::_mapFieldOrder($rel['order'])) : ''
+                            ]
+                        );
+                    } catch (TableNotFoundException) {
+                        $rows = [];
+                    }
+                }
+
+                $rowsByValue = [];
+                foreach ($rows as $row) {
+                    $key = $row['_prefetchKey'];
+                    unset($row['_prefetchKey']);
+
+                    if ($rel['indexField']) {
+                        $rowsByValue[$key][$row[$rel['class']::_cn($rel['indexField'])]] = $row;
+                    } else {
+                        $rowsByValue[$key][] = $row;
+                    }
+                }
+
+                foreach ($records as $Record) {
+                    $Record->_relatedObjects[$relationship] = $rel['class']::instantiateRecords($rowsByValue[(int) $Record->_getFieldValue($rel['local'])] ?? []);
+                }
+
+                static::_linkFieldToRelationship($rel['local'], $relationship);
+                return;
+        }
+    }
+
+    /**
+     * Whether a relationship option holds a value (not null, false, '' or [])
+     */
+    protected static function _isOptionSet($value)
+    {
+        return !in_array($value, [null, false, '', []], true);
+    }
+
+    /**
+     * Load rows of this class's table by ID into the per-request row cache,
+     * skipping IDs it already holds
+     */
+    protected static function _prefetchRowsByID(array $ids)
+    {
+        $ids = array_values(array_unique(array_filter(array_map(intval(...), $ids), fn ($id) => $id > 0)));
+        $ids = array_values(array_filter($ids, fn ($id) => !static::_hasRequestCachedRow('ID:'.$id)));
+
+        // take what the shared record cache already holds
+        if (static::$useCache && $ids !== []) {
+            $cachedRows = [];
+
+            foreach ($ids as $i => $id) {
+                if (($cacheKey = static::getRecordCacheKey('ID', $id)) && is_array($row = Cache::fetch($cacheKey))) {
+                    $cachedRows[] = $row;
+                    unset($ids[$i]);
+                }
+            }
+
+            static::primeRequestRowCache($cachedRows);
+            $ids = array_values($ids);
+        }
+
+        if ($ids === []) {
+            return;
+        }
+
+        try {
+            $rows = DB::allRecords('SELECT * FROM `%s` WHERE `%s` IN (%s)', [
+                static::$tableName,
+                static::_cn('ID'),
+                implode(',', $ids)
+            ]);
+        } catch (TableNotFoundException) {
+            return;
+        }
+
+        $found = [];
+        foreach ($rows as $row) {
+            $found[$row['ID']] = true;
+
+            if (static::$useCache && ($cacheKey = static::getRecordCacheKey('ID', $row['ID']))) {
+                Cache::store($cacheKey, $row, static::$cacheTtl);
+            }
+        }
+
+        static::primeRequestRowCache($rows, array_filter($ids, fn ($id) => !isset($found[$id])));
     }
 
     public static function getByWhere($conditions, $options = [])
@@ -3029,7 +3421,11 @@ class ActiveRecord implements IImage
         static $mysqlStaticTimezone;
 
         if ($mysqlStaticTimezone === null) {
-            $mysqlStaticTimezone = DB::oneValue('SELECT @@SESSION.time_zone');
+            // emergence/php-core knows the zone it set the connection to, and
+            // can answer from cache without connecting
+            $mysqlStaticTimezone = method_exists(DB::class, 'getTimezone')
+                ? DB::getTimezone()
+                : DB::oneValue('SELECT @@SESSION.time_zone');
         }
 
         return $mysqlStaticTimezone;

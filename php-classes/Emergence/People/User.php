@@ -143,9 +143,11 @@ class User extends Person implements IUser
     // enable login by email
     public static function getByLogin($username, $password)
     {
-        $User = static::getByUsername($username);
+        // a login must see the account as stored now (account level,
+        // password), not a cached copy
+        $User = static::withoutCache(fn () => static::getByUsername($username));
 
-        if ($User && is_a($User, self::class) && $User->hasAccountLevel('User') && $User->verifyPassword($password)) {
+        if ($User instanceof self && $User->hasAccountLevel('User') && $User->verifyPassword($password)) {
             return $User;
         }
         return null;
@@ -163,10 +165,12 @@ class User extends Person implements IUser
 
     public function verifyPassword($password)
     {
-        if ($this->Password[0] == '$') {
-            return password_verify((string) $password, $this->Password);
+        $storedPassword = $this->getStoredPassword();
+
+        if ($storedPassword[0] == '$') {
+            return password_verify((string) $password, (string) $storedPassword);
         }
-        if (SHA1((string) $password) == $this->Password) {
+        if (SHA1((string) $password) == $storedPassword) {
             $wasDirty = $this->isDirty;
             $this->setClearPassword($password);
             if (!$wasDirty) {
@@ -176,6 +180,29 @@ class User extends Person implements IUser
         }
 
         return false;
+    }
+
+    /**
+     * The password hash to verify against: for a saved record whose
+     * password isn't being changed, read from the database, so a check never
+     * passes on a cached copy of a password that has since changed
+     */
+    protected function getStoredPassword()
+    {
+        if ($this->getValue('isPhantom') || $this->isFieldDirty('Password')) {
+            return (string) $this->getValue('Password');
+        }
+
+        try {
+            $storedPassword = DB::oneValue(
+                'SELECT `%s` FROM `%s` WHERE `%s` = %u',
+                [static::_cn('Password'), static::$tableName, static::_cn('ID'), $this->getValue('ID')]
+            );
+        } catch (\TableNotFoundException) {
+            $storedPassword = false;
+        }
+
+        return is_string($storedPassword) ? $storedPassword : (string) $this->getValue('Password');
     }
 
     public function setClearPassword($password)
