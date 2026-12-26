@@ -16,6 +16,9 @@ name: 'Site image'
 #         service-account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 #         cloud-run-service: <service>
 #         deploy: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+#       secrets:
+#         # required when any composition source is a private repository
+#         FETCH_TOKEN: ${{ secrets.FETCH_TOKEN }}
 #
 # Every run pushes <image>:<commit sha>. Only a run with `deploy: true`
 # rolls the service to that image and moves <image>:latest, so a revision
@@ -70,7 +73,7 @@ on:
         default: production
     secrets:
       FETCH_TOKEN:
-        description: 'Optional token that can read private composition sources; public sources need none'
+        description: 'Token that can read the private composition sources (Contents: read). Required when any source is private; the build checks this first'
         required: false
     outputs:
       image:
@@ -92,9 +95,17 @@ jobs:
       image: ${{ steps.tag.outputs.image }}
     steps:
 
+    # No persisted credentials: actions/checkout would otherwise store an
+    # Authorization header with this run's GITHUB_TOKEN in the repository's
+    # git config. hologit fetches every composition source with --git-dir of
+    # this repository, so that header would be sent for every github.com
+    # fetch, and it wins over credentials in the URL. GITHUB_TOKEN cannot see
+    # a private repository elsewhere, so GitHub answers "Repository not
+    # found". Credentials are set per URL in "Configure git credentials".
     - uses: actions/checkout@v7
       with:
         fetch-depth: 0
+        persist-credentials: false
 
     - name: Tag
       id: tag
@@ -107,15 +118,82 @@ jobs:
         echo "image=${IMAGE}:${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
         echo "registry=${IMAGE%%/*}" >> "${GITHUB_OUTPUT}"
 
-    # Only when a composition source is private: route github.com fetches
-    # through the token for hologit, and hand it to composer
-    - name: Configure fetch token
+    # Walk .holo/sources from this repository down through each GitHub
+    # source's own .holo/sources, and fail early, with a plain reason, on any
+    # source the build could not read: private with no FETCH_TOKEN, or private
+    # and FETCH_TOKEN cannot read it. Prints only repository names and HTTP
+    # statuses, never a token.
+    - name: Check composition source access
       env:
+        RUN_TOKEN: ${{ github.token }}
         FETCH_TOKEN: ${{ secrets.FETCH_TOKEN }}
       run: |
-        if [ -n "${FETCH_TOKEN}" ]; then
-          git config --global url."https://x-access-token:${FETCH_TOKEN}@github.com/".insteadOf "https://github.com/"
-        fi
+        api() { # <token> <path> -> HTTP status; body in $RUNNER_TEMP/api.out
+          curl -sS -o "${RUNNER_TEMP}/api.out" -w '%{http_code}' \
+            -H "Authorization: Bearer $1" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/$2" || echo 000
+        }
+        # print "<owner/repo> <ref>" for each GitHub source in TOML on stdin
+        sources() {
+          awk -F'"' '/^[[:space:]]*url[[:space:]]*=/{u=$2} /^[[:space:]]*ref[[:space:]]*=/{r=$2} END{print u, r}' \
+            | sed -E 's#^https://github\.com/##; s#\.git( |$)#\1#; s# refs/(heads|tags)/# #' \
+            | grep -E '^[^/ ]+/[^/ ]+( |$)' || true
+        }
+        queue=()
+        for f in .holo/sources/*.toml; do
+          [ -e "${f}" ] || continue
+          line="$(sources < "${f}")"; [ -n "${line}" ] && queue+=("${line}")
+        done
+        seen=' '; failed=0; private=0
+        while [ "${#queue[@]}" -gt 0 ]; do
+          read -r repo ref <<< "${queue[0]}"; queue=("${queue[@]:1}")
+          case "${seen}" in *" ${repo}@${ref} "*) continue ;; esac
+          seen="${seen}${repo}@${ref} "
+          token="${RUN_TOKEN}"
+          code="$(api "${RUN_TOKEN}" "repos/${repo}")"
+          if [ "${code}" != 200 ] && [ "${code}" != 404 ]; then
+            echo "::warning::could not check ${repo} (HTTP ${code}); leaving it to the projection"
+            continue
+          fi
+          if [ "${code}" = 404 ]; then
+            private=1
+            if [ -z "${FETCH_TOKEN}" ]; then
+              echo "::error::${repo} is private: pass a FETCH_TOKEN secret that can read it"
+              failed=1; continue
+            fi
+            code="$(api "${FETCH_TOKEN}" "repos/${repo}")"
+            case "${code}" in
+              200) echo "private source ${repo}: FETCH_TOKEN can read it" ;;
+              401) echo "::error::FETCH_TOKEN is invalid or expired (HTTP 401 on ${repo})"; failed=1; continue ;;
+              *)   echo "::error::FETCH_TOKEN cannot read ${repo} (HTTP ${code}): the token is not approved for or scoped to it"; failed=1; continue ;;
+            esac
+            token="${FETCH_TOKEN}"
+          else
+            echo "public source ${repo}"
+          fi
+          [ "$(api "${token}" "repos/${repo}/contents/.holo/sources${ref:+?ref=${ref}}")" = 200 ] || continue
+          for name in $(jq -r '.[] | select(.name | endswith(".toml")) | .name' "${RUNNER_TEMP}/api.out"); do
+            line="$(curl -sSf -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.github.raw' \
+              "https://api.github.com/repos/${repo}/contents/.holo/sources/${name}${ref:+?ref=${ref}}" | sources)" || true
+            [ -n "${line}" ] && queue+=("${line}")
+          done
+        done
+        rm -f "${RUNNER_TEMP}/api.out"
+        [ "${failed}" = 0 ] || exit 1
+        if [ "${private}" = 1 ]; then echo 'Private sources found; FETCH_TOKEN reads them.'; fi
+
+    # One credential per URL, as URL credentials with no Authorization
+    # header in play: the calling repository (lens-cache fetch and push to
+    # origin) with this run's GITHUB_TOKEN, every other github.com URL with
+    # FETCH_TOKEN when it is set. git applies the longest matching insteadOf,
+    # so the origin rule wins for origin.
+    - name: Configure git credentials
+      env:
+        RUN_TOKEN: ${{ github.token }}
+        FETCH_TOKEN: ${{ secrets.FETCH_TOKEN }}
+      run: |
+        git config --global url."https://x-access-token:${FETCH_TOKEN:-${RUN_TOKEN}}@github.com/".insteadOf "https://github.com/"
+        git config --global url."https://x-access-token:${RUN_TOKEN}@github.com/${GITHUB_REPOSITORY}".insteadOf "https://github.com/${GITHUB_REPOSITORY}"
 
     - uses: actions/setup-node@v7
       with:
@@ -136,6 +214,7 @@ jobs:
         repository: EmergencePlatform/skeleton-v3
         ref: ${{ inputs.skeleton-ref }}
         path: .skeleton-v3
+        persist-credentials: false
 
     - name: Project site tree
       env:
