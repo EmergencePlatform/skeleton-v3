@@ -1,0 +1,236 @@
+name: 'Site image'
+
+# Reusable: build a composed site's runtime image with this repository's
+# docker/ recipe, push it to Artifact Registry, and optionally roll a Cloud
+# Run service to it. Product and site repos call it with a few lines:
+#
+#   jobs:
+#     image:
+#       uses: EmergencePlatform/skeleton-v3/.github/workflows/site-image.yml@main
+#       permissions:
+#         contents: write # hologit lens-cache push to origin
+#         id-token: write # workload identity federation
+#       with:
+#         image: <region>-docker.pkg.dev/<project>/<repository>/<site>
+#         workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+#         service-account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+#         cloud-run-service: <service>
+#         deploy: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy }}
+#
+# Every run pushes <image>:<commit sha>. Only a run with `deploy: true`
+# rolls the service to that image and moves <image>:latest, so a revision
+# created out of band never picks up a build nobody chose to ship.
+#
+# The site tree is the caller's holobranch projected with hologit, the same
+# way test-e2e workflows and local build scripts do it; the docker context is
+# this repository's docker/ at `skeleton-ref`.
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: 'Image path without a tag: <region>-docker.pkg.dev/<project>/<repository>/<name>'
+        required: true
+        type: string
+      workload-identity-provider:
+        description: 'Full workload identity provider resource name (projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>)'
+        required: true
+        type: string
+      service-account:
+        description: 'Service account email to impersonate through the provider'
+        required: true
+        type: string
+      holobranch:
+        description: 'Holobranch of the calling repository to project'
+        type: string
+        default: emergence-site
+      lens:
+        description: 'Run hologit lenses (builds the Sencha apps); off ships a site without its compiled JS'
+        type: boolean
+        default: true
+      skeleton-ref:
+        description: 'Ref of this repository whose docker/ is the build context'
+        type: string
+        default: main
+      deploy:
+        description: 'Roll cloud-run-service to the new image and move :latest'
+        type: boolean
+        default: false
+      cloud-run-service:
+        description: 'Cloud Run service to roll when deploy is true'
+        type: string
+        default: ''
+      cloud-run-region:
+        description: 'Region of the Cloud Run service (default: the registry region)'
+        type: string
+        default: ''
+      environment:
+        description: 'GitHub environment the deploy job runs in (add required reviewers there to gate deploys)'
+        type: string
+        default: production
+    secrets:
+      FETCH_TOKEN:
+        description: 'Optional token that can read private composition sources; public sources need none'
+        required: false
+    outputs:
+      image:
+        description: 'The pushed image, tagged with the commit sha'
+        value: ${{ jobs.build.outputs.image }}
+
+env:
+  HOLO_CACHE_FROM: origin
+  HOLO_CACHE_TO: origin
+
+jobs:
+
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # hologit lens-cache push to origin (HOLO_CACHE_TO)
+      id-token: write # workload identity federation
+    outputs:
+      image: ${{ steps.tag.outputs.image }}
+    steps:
+
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Tag
+      id: tag
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        case "${IMAGE}" in
+          *:*|*@*) echo "::error::image must not carry a tag or digest (got '${IMAGE}')"; exit 1 ;;
+        esac
+        echo "image=${IMAGE}:${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+        echo "registry=${IMAGE%%/*}" >> "${GITHUB_OUTPUT}"
+
+    # Only when a composition source is private: route github.com fetches
+    # through the token for hologit, and hand it to composer
+    - name: Configure fetch token
+      env:
+        FETCH_TOKEN: ${{ secrets.FETCH_TOKEN }}
+      run: |
+        if [ -n "${FETCH_TOKEN}" ]; then
+          git config --global url."https://x-access-token:${FETCH_TOKEN}@github.com/".insteadOf "https://github.com/"
+        fi
+
+    - uses: actions/setup-node@v7
+      with:
+        node-version: '22'
+
+    - name: Install hologit
+      run: npm install -g hologit
+
+    # hologit lens jobs record their results as commits
+    - name: Configure git identity
+      run: |
+        git config user.name 'github-actions[bot]'
+        git config user.email 'github-actions[bot]@users.noreply.github.com'
+
+    - name: Checkout skeleton-v3 (runtime image context)
+      uses: actions/checkout@v7
+      with:
+        repository: EmergencePlatform/skeleton-v3
+        ref: ${{ inputs.skeleton-ref }}
+        path: .skeleton-v3
+
+    - name: Project site tree
+      env:
+        HOLOBRANCH: ${{ inputs.holobranch }}
+        LENS: ${{ inputs.lens }}
+      run: |
+        LENS_ARGS=()
+        [ "${LENS}" = 'true' ] && LENS_ARGS+=(--lens)
+        git holo project "${HOLOBRANCH}" --fetch "${LENS_ARGS[@]}" | tee "${RUNNER_TEMP}/holo-project.out"
+        TREE="$(tail -1 "${RUNNER_TEMP}/holo-project.out")"
+        if [ -z "${TREE}" ] || ! git cat-file -e "${TREE}^{tree}" 2>/dev/null; then
+          echo "::error::hologit projection failed or produced no tree (got: '${TREE}')"
+          exit 1
+        fi
+        echo "projected: ${TREE}"
+        mkdir -p .skeleton-v3/docker/.build/site
+        git archive "${TREE}" | tar -x -C .skeleton-v3/docker/.build/site
+
+    # composer_auth: composer resolves php-core and dwoo from VCS
+    # repositories and is rate-limited without a GitHub token
+    - name: Build image
+      env:
+        IMAGE: ${{ steps.tag.outputs.image }}
+        COMPOSER_TOKEN: ${{ secrets.FETCH_TOKEN || github.token }}
+      run: |
+        printf '{"github-oauth": {"github.com": "%s"}}\n' "${COMPOSER_TOKEN}" > "${RUNNER_TEMP}/composer-auth.json"
+        docker build --secret id=composer_auth,src="${RUNNER_TEMP}/composer-auth.json" -t "${IMAGE}" .skeleton-v3/docker
+        rm -f "${RUNNER_TEMP}/composer-auth.json"
+
+    - uses: google-github-actions/auth@v3
+      with:
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+
+    - uses: google-github-actions/setup-gcloud@v3
+
+    - name: Push image
+      env:
+        IMAGE: ${{ steps.tag.outputs.image }}
+        REGISTRY: ${{ steps.tag.outputs.registry }}
+      run: |
+        gcloud auth configure-docker "${REGISTRY}" --quiet
+        docker push "${IMAGE}"
+        {
+          echo "### Image"
+          echo
+          echo "\`${IMAGE}\`"
+          echo
+          echo "Context: skeleton-v3 \`$(git -C .skeleton-v3 rev-parse --short HEAD)\`"
+        } >> "${GITHUB_STEP_SUMMARY}"
+
+  deploy:
+    if: inputs.deploy
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write # workload identity federation
+    concurrency:
+      group: deploy-${{ inputs.cloud-run-service }}
+      cancel-in-progress: false
+    steps:
+
+    - name: Check inputs
+      env:
+        SERVICE: ${{ inputs.cloud-run-service }}
+      run: |
+        if [ -z "${SERVICE}" ]; then
+          echo "::error::deploy is true but cloud-run-service is empty"
+          exit 1
+        fi
+
+    - uses: google-github-actions/auth@v3
+      with:
+        workload_identity_provider: ${{ inputs.workload-identity-provider }}
+        service_account: ${{ inputs.service-account }}
+
+    - uses: google-github-actions/setup-gcloud@v3
+
+    # services update changes only the image: env, secrets, scaling and the
+    # runtime account stay as infrastructure set them
+    - name: Roll Cloud Run service
+      env:
+        IMAGE: ${{ needs.build.outputs.image }}
+        IMAGE_PATH: ${{ inputs.image }}
+        SERVICE: ${{ inputs.cloud-run-service }}
+        REGION: ${{ inputs.cloud-run-region }}
+      run: |
+        REGISTRY="${IMAGE_PATH%%/*}"
+        REGION="${REGION:-${REGISTRY%-docker.pkg.dev}}"
+        PROJECT="$(echo "${IMAGE_PATH}" | cut -d/ -f2)"
+        gcloud run services update "${SERVICE}" \
+          --image "${IMAGE}" \
+          --project "${PROJECT}" \
+          --region "${REGION}" \
+          --quiet
+        gcloud artifacts docker tags add "${IMAGE}" "${IMAGE_PATH}:latest" --quiet
+        echo "Rolled \`${SERVICE}\` to \`${IMAGE}\` and moved \`:latest\`" >> "${GITHUB_STEP_SUMMARY}"
