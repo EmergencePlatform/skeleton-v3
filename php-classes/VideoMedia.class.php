@@ -5,11 +5,14 @@ use Emergence\Site\Storage;
 class VideoMedia extends Media
 {
     // configurables
-    // 1=video path, 2=position (seconds), 3=timeout (seconds); arguments arrive shell-escaped
-    public static $ExtractFrameCommand = 'timeout -k 1 %3$s ffmpeg -nostdin -loglevel error -ss %2$s -i %1$s -an -frames:v 1 -f image2pipe -c:v mjpeg -';
+    // 1=input (local path or signed https URL), 2=position (seconds), 3=timeout (seconds); arguments arrive
+    // shell-escaped. Input seeking (-ss before -i) and the probe limits keep ffmpeg's reads to what one early frame
+    // needs; over https it reads by range requests. -rw_timeout (microseconds) bounds each network read.
+    public static $ExtractFrameCommand = 'timeout -k 1 %3$s ffmpeg -nostdin -loglevel error -rw_timeout 3000000 -probesize 5000000 -analyzeduration 2000000 -ss %2$s -i %1$s -an -frames:v 1 -f image2pipe -c:v mjpeg -';
     public static $ExtractFramePosition = 3;
     public static $ExtractFrameTimeout = 5; // seconds ffmpeg may run before it is killed
-    public static $ExtractFrameMaxSourceBytes = 268435456; // 256 MiB: larger originals get no frame grab
+    public static $ExtractFrameUrlTtl = 60; // seconds the signed URL handed to ffmpeg stays valid
+    public static $ExtractFrameFallbackBytes = 33554432; // 32 MiB: leading bytes copied when storage cannot sign a URL
     public static $encodingProfiles = [
         // from https://www.virag.si/2012/01/web-video-encoding-tutorial-with-ffmpeg-0-9/
         'h264-high-480p' => [
@@ -93,8 +96,8 @@ class VideoMedia extends Media
     /**
      * Grab one frame near the start of the video with ffmpeg and return it as
      * a GD image, so createThumbnailImage() scales and caches it like any
-     * image thumbnail. Without a frame (original missing or over the size
-     * cap, ffmpeg missing, failing or timing out) it falls back to the
+     * image thumbnail. Without a frame (original missing, ffmpeg missing,
+     * failing or timing out) it falls back to the
      * context's default image, else returns null.
      */
     public function getImage(array $options = [])
@@ -114,6 +117,13 @@ class VideoMedia extends Media
 
     /**
      * Return one JPEG frame of the original as a string, or null
+     *
+     * Local storage: ffmpeg reads the file in place. Remote storage: ffmpeg
+     * reads a short-lived signed URL by range requests, so the original is
+     * never downloaded whole. If the storage cannot sign, only the first
+     * $ExtractFrameFallbackBytes are copied to a temporary file (enough for
+     * an early frame of a streamable file; an MP4 with its index at the
+     * end then yields no frame).
      */
     public function extractFrame()
     {
@@ -121,38 +131,31 @@ class VideoMedia extends Media
             return null; // phantom
         }
 
-        // refuse to pull a huge original through the worker for one frame;
-        // the storage layer reads whole objects, so check the size first
-        if (static::$ExtractFrameMaxSourceBytes && Storage::isRemote('media')) {
-            try {
-                $sourceSize = static::getFilesystem()->getSize($storagePath);
-            } catch (\League\Flysystem\FileNotFoundException) {
-                return null;
-            }
+        $tempPath = null;
 
-            if ($sourceSize === false || $sourceSize > static::$ExtractFrameMaxSourceBytes) {
-                return null;
-            }
+        if (!Storage::isRemote('media')) {
+            $input = $this->getFilesystemPath();
+        } elseif (!$input = $this->getTemporaryUrl('original', static::$ExtractFrameUrlTtl)) {
+            $input = $tempPath = static::downloadToTemp($storagePath, static::$ExtractFrameFallbackBytes);
         }
 
-        // a local path to the original: the file itself for local storage,
-        // a temporary copy fetched through the media filesystem otherwise
-        if (!$sourcePath = $this->getLocalPath()) {
+        if (!$input) {
             return null;
         }
 
         try {
             $cmd = sprintf(
                 static::$ExtractFrameCommand,
-                escapeshellarg((string) $sourcePath),
+                escapeshellarg((string) $input),
                 escapeshellarg((string) (int) min(static::$ExtractFramePosition, floor((float) $this->Duration))),
                 escapeshellarg((string) (int) static::$ExtractFrameTimeout)
             );
 
+            // stderr is discarded: the command line carries a signed URL
             $frameData = shell_exec($cmd.' 2>/dev/null');
         } finally {
-            if (Storage::isRemote('media')) {
-                @unlink($sourcePath);
+            if ($tempPath) {
+                @unlink($tempPath);
             }
         }
 

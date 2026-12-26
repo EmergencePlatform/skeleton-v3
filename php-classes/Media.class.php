@@ -757,10 +757,25 @@ class Media extends ActiveRecord
     }
 
     /**
-     * Copy a path in the media storage bucket to a local temporary file
-     * and return its path, or null if the source cannot be read
+     * Get a short-lived signed URL for a variant of this media in remote
+     * storage (read by HTTP range requests), or null when the media bucket
+     * is local or cannot sign. See Storage::getTemporaryUrl().
      */
-    protected static function downloadToTemp($storagePath)
+    public function getTemporaryUrl($variant = 'original', $ttl = 60)
+    {
+        if (!Storage::isRemote('media') || !($storagePath = $this->getStoragePath($variant))) {
+            return null;
+        }
+
+        return Storage::getTemporaryUrl('media', $storagePath, $ttl);
+    }
+
+    /**
+     * Copy a path in the media storage bucket to a local temporary file
+     * and return its path, or null if the source cannot be read. With
+     * $maxBytes, only the first $maxBytes bytes are written.
+     */
+    protected static function downloadToTemp($storagePath, $maxBytes = null)
     {
         try {
             $remoteStream = static::getFilesystem()->readStream($storagePath);
@@ -774,7 +789,7 @@ class Media extends ActiveRecord
 
         $tempPath = tempnam(sys_get_temp_dir(), 'media-local-');
         $localStream = fopen($tempPath, 'wb');
-        stream_copy_to_stream($remoteStream, $localStream);
+        stream_copy_to_stream($remoteStream, $localStream, $maxBytes === null ? null : (int) $maxBytes);
         fclose($localStream);
 
         if (is_resource($remoteStream)) {

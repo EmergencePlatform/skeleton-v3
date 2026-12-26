@@ -94,7 +94,7 @@
   </file>
   <file src="php-classes/VideoMedia.class.php">
     <TaintedFile>
-      <code><![CDATA[$sourcePath]]></code>
+      <code><![CDATA[$tempPath]]></code>
     </TaintedFile>
     <TaintedShell>
       <code><![CDATA[$cmd]]></code>
