@@ -93,6 +93,9 @@
     </TaintedTextWithQuotes>
   </file>
   <file src="php-classes/VideoMedia.class.php">
+    <TaintedFile>
+      <code><![CDATA[$sourcePath]]></code>
+    </TaintedFile>
     <TaintedShell>
       <code><![CDATA[$cmd]]></code>
     </TaintedShell>

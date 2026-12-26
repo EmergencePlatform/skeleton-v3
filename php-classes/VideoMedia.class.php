@@ -1,10 +1,15 @@
 <?php
 
+use Emergence\Site\Storage;
+
 class VideoMedia extends Media
 {
     // configurables
-    public static $ExtractFrameCommand = 'avconv -ss %2$u -i %1$s -an -vframes 1 -f mjpeg -'; // 1=video path, 2=position
+    // 1=video path, 2=position (seconds), 3=timeout (seconds); arguments arrive shell-escaped
+    public static $ExtractFrameCommand = 'timeout -k 1 %3$s ffmpeg -nostdin -loglevel error -ss %2$s -i %1$s -an -frames:v 1 -f image2pipe -c:v mjpeg -';
     public static $ExtractFramePosition = 3;
+    public static $ExtractFrameTimeout = 5; // seconds ffmpeg may run before it is killed
+    public static $ExtractFrameMaxSourceBytes = 268435456; // 256 MiB: larger originals get no frame grab
     public static $encodingProfiles = [
         // from https://www.virag.si/2012/01/web-video-encoding-tutorial-with-ffmpeg-0-9/
         'h264-high-480p' => [
@@ -85,38 +90,90 @@ class VideoMedia extends Media
 
 
     // public methods
+    /**
+     * Grab one frame near the start of the video with ffmpeg and return it as
+     * a GD image, so createThumbnailImage() scales and caches it like any
+     * image thumbnail. Without a frame (original missing or over the size
+     * cap, ffmpeg missing, failing or timing out) it falls back to the
+     * context's default image, else returns null.
+     */
     public function getImage(array $options = [])
     {
-        foreach (['FilesystemPath', 'BlankPath'] as $pathAttribute) {
-            if (!$sourcePath = $this->$pathAttribute) {
-                continue;
-            }
+        if (($frameData = $this->extractFrame()) && ($image = @imagecreatefromstring($frameData))) {
+            return $image;
+        }
 
-            $cmd = sprintf(self::$ExtractFrameCommand, $sourcePath, min(self::$ExtractFramePosition, floor($this->Duration)));
+        if (($blankPath = $this->BlankPath) && ($blankData = @file_get_contents($blankPath))) {
+            $blankImage = @imagecreatefromstring($blankData);
 
-            if ($imageData = shell_exec($cmd)) {
-                return imagecreatefromstring($imageData);
-            }
+            return $blankImage === false ? null : $blankImage;
         }
 
         return null;
     }
 
+    /**
+     * Return one JPEG frame of the original as a string, or null
+     */
+    public function extractFrame()
+    {
+        if (!$storagePath = $this->getStoragePath()) {
+            return null; // phantom
+        }
+
+        // refuse to pull a huge original through the worker for one frame;
+        // the storage layer reads whole objects, so check the size first
+        if (static::$ExtractFrameMaxSourceBytes && Storage::isRemote('media')) {
+            try {
+                $sourceSize = static::getFilesystem()->getSize($storagePath);
+            } catch (\League\Flysystem\FileNotFoundException) {
+                return null;
+            }
+
+            if ($sourceSize === false || $sourceSize > static::$ExtractFrameMaxSourceBytes) {
+                return null;
+            }
+        }
+
+        // a local path to the original: the file itself for local storage,
+        // a temporary copy fetched through the media filesystem otherwise
+        if (!$sourcePath = $this->getLocalPath()) {
+            return null;
+        }
+
+        try {
+            $cmd = sprintf(
+                static::$ExtractFrameCommand,
+                escapeshellarg((string) $sourcePath),
+                escapeshellarg((string) (int) min(static::$ExtractFramePosition, floor((float) $this->Duration))),
+                escapeshellarg((string) (int) static::$ExtractFrameTimeout)
+            );
+
+            $frameData = shell_exec($cmd.' 2>/dev/null');
+        } finally {
+            if (Storage::isRemote('media')) {
+                @unlink($sourcePath);
+            }
+        }
+
+        return is_string($frameData) && $frameData !== '' ? $frameData : null;
+    }
+
     // static methods
     public static function analyzeFile($filename, $mediaInfo = [])
     {
-        // examine media with avprobe
-        $output = shell_exec("avprobe -of json -show_streams -v quiet $filename");
+        // examine media with ffprobe
+        $output = shell_exec('ffprobe -of json -show_streams -v quiet '.escapeshellarg((string) $filename));
 
         if (!$output || !($output = json_decode($output, true)) || empty($output['streams'])) {
-            throw new MediaTypeException('Unable to examine video with avprobe, ensure lib-avtools is installed on the host system');
+            throw new MediaTypeException('Unable to examine video with ffprobe, ensure ffmpeg is installed on the host system');
         }
 
         // extract video streams
         $videoStreams = array_filter($output['streams'], fn ($streamInfo) => $streamInfo['codec_type'] == 'video');
 
         if (!count($videoStreams)) {
-            throw new MediaTypeException('avprobe did not detect any video streams');
+            throw new MediaTypeException('ffprobe did not detect any video streams');
         }
 
         // convert and write interesting information to mediaInfo
