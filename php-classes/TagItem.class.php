@@ -176,10 +176,10 @@ class TagItem extends ActiveRecord
                 Tag::getColumnName('ID')
             );
             $preparedItemsCount = DB::prepareQuery($itemsCountQuery, $itemsCountParams);
-            if (strpos($preparedItemsCount, $itemsCountPrefix) !== 0) {
+            if (!str_starts_with((string) $preparedItemsCount, $itemsCountPrefix)) {
                 throw new Exception('Unexpected tag items query shape');
             }
-            $joinConditions = substr($preparedItemsCount, strlen($itemsCountPrefix));
+            $joinConditions = substr((string) $preparedItemsCount, strlen($itemsCountPrefix));
 
             $tagSummaryQuery = 'SELECT Tag.*, COUNT(*) AS itemsCount FROM `%s` TagItem JOIN `%s` Tag ON Tag.`%s` = TagItem.`%s` WHERE %s AND (%s) GROUP BY Tag.`%s`';
             $tagSummaryParams = [
@@ -203,6 +203,13 @@ class TagItem extends ActiveRecord
         // add order options
         if ($options['order']) {
             $tagSummaryQuery .= ' ORDER BY '.implode(',', static::_mapFieldOrder($options['order']));
+
+            // the per-tag subquery form read tags in primary-key order and
+            // sorted stably, so ties came out by tag ID; the join form groups
+            // in no particular order, so break ties the same way explicitly
+            if ($options['excludeEmpty']) {
+                $tagSummaryQuery .= sprintf(', Tag.`%s` ASC', Tag::getColumnName('ID'));
+            }
         }
 
         // add limit options
