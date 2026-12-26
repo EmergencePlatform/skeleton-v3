@@ -74,6 +74,13 @@ class BlogRequestHandler extends AbstractRequestHandler
 
             return parent::respond('rss', $responseData);
         }
+
+        // a page of posts renders each one's author, tags, body and comment
+        // count: load those for the whole page up front
+        if (static::$responseMode === 'html' && is_array($responseData['data'] ?? null) && $responseData['data'] !== []) {
+            AbstractContent::prefetchForDisplay(array_filter($responseData['data'], fn ($Record) => $Record instanceof AbstractContent));
+        }
+
         return parent::respond($responseID, $responseData);
     }
 }

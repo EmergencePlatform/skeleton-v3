@@ -24,6 +24,7 @@ abstract class AbstractContent extends \VersionedRecord
 {
     // ActiveRecord configuration
     public static $tableName = 'content';
+    public static $useCache = true;
     public static $singularNoun = 'content';
     public static $pluralNoun = 'contents';
 
@@ -221,6 +222,35 @@ abstract class AbstractContent extends \VersionedRecord
 
         // call parent
         parent::save($deep);
+    }
+
+    /**
+     * Load what a list of posts renders (author, context, body items, tags
+     * and comments) for the whole list in a handful of queries rather than
+     * several per post. See ActiveRecord::prefetchRelated().
+     *
+     * @param AbstractContent[] $contents
+     */
+    public static function prefetchForDisplay(array $contents)
+    {
+        static::prefetchRelated($contents, 'Author', 'Context', 'Items', 'Tags', 'Comments');
+
+        // each post's context renders as a link with its title; a context
+        // class whose titles need related records (e.g. a course section's
+        // course, teachers and schedule) can load those for the whole list
+        // by offering prefetchTitles()
+        $contextsByClass = [];
+        foreach ($contents as $Content) {
+            if ($Content instanceof self && is_string($Content->getValue('ContextClass')) && ($Context = $Content->getValue('Context')) instanceof ActiveRecord) {
+                $contextsByClass[$Context::class][] = $Context;
+            }
+        }
+
+        foreach ($contextsByClass as $contextClass => $contexts) {
+            if (method_exists($contextClass, 'prefetchTitles')) {
+                $contextClass::prefetchTitles($contexts);
+            }
+        }
     }
 
     public function renderBody()
