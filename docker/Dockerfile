@@ -68,6 +68,21 @@ RUN curl -fsSL -o /tmp/wkhtmltox.deb \
     && fc-cache -f \
     && wkhtmltopdf --version
 
+# --- APCu: the shared-memory user cache behind the framework's Cache class.
+# Without it Cache falls back to a per-request array, so nothing cached
+# (record rows, navigation inputs, minified bundles, storage auth tokens,
+# single sign-on request ids) survives to the next request. APCu is
+# per-container: see README.md "Caches" for what that means with more than
+# one instance. Pinned PECL release; build deps are removed again. ---
+ARG APCU_VERSION=5.1.24
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends $PHPIZE_DEPS \
+    && pecl install "apcu-${APCU_VERSION}" \
+    && docker-php-ext-enable apcu \
+    && apt-get purge -y --auto-remove $PHPIZE_DEPS \
+    && rm -rf /var/lib/apt/lists/* /tmp/pear \
+    && php -m | grep -qx apcu
+
 COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
 COPY php/zz-emergence.ini /usr/local/etc/php/conf.d/zz-emergence.ini

@@ -56,9 +56,35 @@ connection errors/502s until nginx, php-fpm, and mysqld are all up.
 | `ASSUME_HTTPS` | default 1: tells PHP requests are https (TLS terminates upstream, e.g. Cloud Run). Set `0` for plain-HTTP serving (local dev, e2e) so redirects stay on http |
 | `MEDIA_GCS_BUCKET` (+ADC) | GCS-backed media; unset = local scratch |
 | `CRON_EVENTS` | default 1: run the named-cron-events scheduler (below). Set `0` to disable |
+| `PHP_OPCACHE_VALIDATE_TIMESTAMPS` | default 0 (immutable image). Set `1` to have opcache notice changed files in a bind-mounted tree |
 | `CRON_HOURLY_MINUTE` | minute-of-hour the `hourly` event fires (UTC, zero-padded `MM`; default `20`) |
 | `CRON_DAILY_TIME` | time-of-day the `daily` event fires (UTC `HH:MM`; default `02:40`) |
 | `CRON_WEEKLY_DAY` / `CRON_WEEKLY_TIME` | ISO day-of-week (1=Mon..7=Sun; default `7`) and time-of-day (UTC `HH:MM`; default `03:10`) the `weekly` event fires |
+
+## Caches
+
+The image installs **APCu** (64 MB, `apc.shm_size` in
+`php/zz-emergence.ini`) and php-fpm uses it as the backend of the
+framework's `Cache` class. Without it `Cache` falls back to a per-request
+array and nothing cached outlives the request. The CLI keeps that array
+(`apc.enable_cli` stays off), so console commands, migrations and cron
+events behave as before.
+
+APCu is **per container**. One cache per instance is the design target:
+each site runs on one instance. What that means when more than one
+instance serves a site, or when a CLI process writes:
+
+| Cache user | Across instances / CLI writes |
+| --- | --- |
+| ActiveRecord row cache (`$useCache` models), tag-item lists, advisee counts | Keys carry a per-table write generation, so a write through *this* instance (ActiveRecord or raw SQL) retires them at once. A write on another instance, from the CLI or straight to MySQL is seen only after the TTL (300 s) |
+| Minified JS/CSS bundles, event-handler lists, class config, Sencha package lists | Derived from files in the immutable image: safe |
+| Locale lists, RSS/feed/social widgets, storage auth tokens, DB time-zone support | Have their own TTL or are per-instance by nature: safe |
+| Content-block HTML (`content-block-html/*`), deactivated-people IDs | Cleared on save, no TTL: an edit on one instance (or from the CLI) is not seen by another until it restarts. Unsafe with more than one instance |
+| Single sign-on request store backed by `Cache` | An authentication request issued by one instance and answered on another fails (the id is not in that instance's cache), and the replay check only sees its own instance. Use a database-backed store with more than one instance |
+
+opcache runs with `validate_timestamps = 0`: code never changes under a
+running container. Set `PHP_OPCACHE_VALIDATE_TIMESTAMPS=1` when serving a
+bind-mounted tree that does change.
 
 ## Scheduled events
 

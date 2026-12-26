@@ -71,6 +71,21 @@ renders on this skeleton (JarvusInnovations/emergence-skeleton#192).
   symfony 3.4 process/yaml (EOL, no PHP 8 support), and the Sencha
   apikit/hotfixes family.
 
+- **Caches persist across requests.** The runtime image ships APCu, so
+  `Cache` (and everything built on it) now outlives the request instead of
+  living in a per-request array. Rows of `$useCache` models (now including
+  `Tag` and all CMS content) are served from it, keyed by a per-table write
+  generation: writes through the same instance are seen at once, writes
+  from elsewhere (another instance, the CLI, direct SQL) after at most
+  `ActiveRecord::$cacheTtl` (300 s). See [docker/README.md](./docker/README.md#caches)
+  for which cache users are unsafe with more than one instance.
+- **A class opts into the row cache by declaring its own
+  `public static $useCache = true;`.** Assigning `SomeModel::$useCache`
+  without declaring it switches the inherited property on for every class
+  that shares it.
+- **opcache does not re-check file timestamps** in the runtime image
+  (`PHP_OPCACHE_VALIDATE_TIMESTAMPS=1` restores it for bind-mounted trees).
+
 ## Mailer contract
 
 - **`IMailer::send()` and `sendFromTemplate()` return `bool`**, declared on
