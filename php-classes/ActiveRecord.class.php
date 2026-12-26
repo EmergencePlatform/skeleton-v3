@@ -181,6 +181,11 @@ class ActiveRecord implements IImage
     public static $requestRowCacheLimit = 2000;
 
     /**
+     * Depth of withoutCache() calls in progress
+     */
+    protected static $_bypassCacheDepth = 0;
+
+    /**
      * True to track modification time/person
      */
     public static $trackModified = false;
@@ -1302,15 +1307,19 @@ class ActiveRecord implements IImage
         // before anything that needs the database connection (quoteValue()
         // escapes through it), so a cached lookup opens no connection
         $cacheable = is_scalar($value);
+        $bypass = self::$_bypassCacheDepth > 0;
 
         if ($cacheable) {
             $requestKey = $field.':'.$value;
+            $cacheKey = static::$useCache ? static::getRecordCacheKey($field, $value) : null;
+        }
 
+        if ($cacheable && !$bypass) {
             if (static::_hasRequestCachedRow($requestKey)) {
                 return static::_getRequestCachedRow($requestKey);
             }
 
-            if (static::$useCache && ($cacheKey = static::getRecordCacheKey($field, $value))) {
+            if (is_string($cacheKey)) {
                 $record = Cache::fetch($cacheKey);
 
                 // an array is the row; 0 records that no row matched
@@ -1356,6 +1365,25 @@ class ActiveRecord implements IImage
         }
 
         return $record;
+    }
+
+    /**
+     * Run $fn with every single-field lookup (getByID, getByHandle,
+     * getByField) read from the database instead of either cache, for code
+     * that must see what was just written anywhere: credential checks, for
+     * one. The fresh rows still refresh both caches.
+     *
+     * @return mixed what $fn returns
+     */
+    public static function withoutCache(callable $fn)
+    {
+        self::$_bypassCacheDepth++;
+
+        try {
+            return $fn();
+        } finally {
+            self::$_bypassCacheDepth--;
+        }
     }
 
     /**
