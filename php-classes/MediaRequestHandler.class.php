@@ -590,9 +590,10 @@ class MediaRequestHandler extends RecordsRequestHandler
         }
 
 
-        // fetch thumbnail
+        // fetch thumbnail: one storage read when it is already stored,
+        // generated and stored first when it is not
         try {
-            $thumbPath = $Media->ensureThumbnail($maxWidth, $maxHeight, $fillColor, $cropped);
+            $thumbnailData = $Media->fetchThumbnail($maxWidth, $maxHeight, $fillColor, $cropped);
         } catch (\Exception $e) {
             // no thumbnail can be made for this media (unsupported type, source
             // missing, frame grab failed): a 404 the browser may retry later,
@@ -613,23 +614,10 @@ class MediaRequestHandler extends RecordsRequestHandler
 
 
         // dump it out
-        $fs = Media::getFilesystem();
-
-        try {
-            $size = $fs->getSize($thumbPath);
-            $stream = $fs->readStream($thumbPath);
-        } catch (\League\Flysystem\FileNotFoundException) {
-            return static::throwNotFoundError('Thumbnail could not be loaded');
-        }
-
-        if ($stream === false) {
-            return static::throwNotFoundError('Thumbnail could not be loaded');
-        }
-
         header("ETag: media-$Media->ID-$maxWidth-$maxHeight-$fillColor-$cropped");
         header("Content-Type: $Media->ThumbnailMIMEType");
-        header('Content-Length: '.$size);
-        fpassthru($stream);
+        header('Content-Length: '.strlen((string) $thumbnailData));
+        print $thumbnailData;
         exit();
     }
 
