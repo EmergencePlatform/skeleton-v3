@@ -125,4 +125,49 @@ class Storage
 
         return static::$filesystems[$bucketId];
     }
+
+    /**
+     * Get a short-lived signed URL that reads one object in the given
+     * bucket without other credentials, or null when the bucket's storage
+     * cannot sign (local storage, or a signing failure such as missing
+     * signBlob permission for the runtime identity)
+     *
+     * The URL supports HTTP range requests, so a consumer such as ffmpeg
+     * reads only the byte ranges it needs. It is a bearer credential for
+     * the object until it expires: never log it.
+     *
+     * @param string $bucketId
+     * @param string $path bucket-relative object path
+     * @param int $ttl seconds until the URL expires
+     *
+     * @return string|null
+     */
+    public static function getTemporaryUrl($bucketId, $path, $ttl = 60)
+    {
+        $fs = static::getFilesystem($bucketId);
+
+        if (!$fs instanceof Filesystem) {
+            return null;
+        }
+
+        $adapter = $fs->getAdapter();
+
+        if (!method_exists($adapter, 'getTemporaryUrl')) {
+            return null;
+        }
+
+        try {
+            $url = $adapter->getTemporaryUrl($path, time() + (int) $ttl);
+        } catch (\Exception $e) {
+            \Emergence\Logger::getLogger()->warning('Could not sign a URL for {bucketId} storage: {exceptionClass}: {exceptionMessage}', [
+                'bucketId' => $bucketId,
+                'exceptionClass' => $e::class,
+                'exceptionMessage' => $e->getMessage()
+            ]);
+
+            return null;
+        }
+
+        return is_string($url) && $url !== '' ? $url : null;
+    }
 }

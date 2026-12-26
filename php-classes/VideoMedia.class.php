@@ -1,10 +1,18 @@
 <?php
 
+use Emergence\Site\Storage;
+
 class VideoMedia extends Media
 {
     // configurables
-    public static $ExtractFrameCommand = 'avconv -ss %2$u -i %1$s -an -vframes 1 -f mjpeg -'; // 1=video path, 2=position
+    // 1=input (local path or signed https URL), 2=position (seconds), 3=timeout (seconds); arguments arrive
+    // shell-escaped. Input seeking (-ss before -i) and the probe limits keep ffmpeg's reads to what one early frame
+    // needs; over https it reads by range requests. -rw_timeout (microseconds) bounds each network read.
+    public static $ExtractFrameCommand = 'timeout -k 1 %3$s ffmpeg -nostdin -loglevel error -rw_timeout 3000000 -probesize 5000000 -analyzeduration 2000000 -ss %2$s -i %1$s -an -frames:v 1 -f image2pipe -c:v mjpeg -';
     public static $ExtractFramePosition = 3;
+    public static $ExtractFrameTimeout = 5; // seconds ffmpeg may run before it is killed
+    public static $ExtractFrameUrlTtl = 60; // seconds the signed URL handed to ffmpeg stays valid
+    public static $ExtractFrameFallbackBytes = 33554432; // 32 MiB: leading bytes copied when storage cannot sign a URL
     public static $encodingProfiles = [
         // from https://www.virag.si/2012/01/web-video-encoding-tutorial-with-ffmpeg-0-9/
         'h264-high-480p' => [
@@ -85,38 +93,90 @@ class VideoMedia extends Media
 
 
     // public methods
+    /**
+     * Grab one frame near the start of the video with ffmpeg and return it as
+     * a GD image, so createThumbnailImage() scales and caches it like any
+     * image thumbnail. Without a frame (original missing, ffmpeg missing,
+     * failing or timing out) it falls back to the
+     * context's default image, else returns null.
+     */
     public function getImage(array $options = [])
     {
-        foreach (['FilesystemPath', 'BlankPath'] as $pathAttribute) {
-            if (!$sourcePath = $this->$pathAttribute) {
-                continue;
-            }
+        if (($frameData = $this->extractFrame()) && ($image = @imagecreatefromstring($frameData))) {
+            return $image;
+        }
 
-            $cmd = sprintf(self::$ExtractFrameCommand, $sourcePath, min(self::$ExtractFramePosition, floor($this->Duration)));
+        if (($blankPath = $this->BlankPath) && ($blankData = @file_get_contents($blankPath))) {
+            $blankImage = @imagecreatefromstring($blankData);
 
-            if ($imageData = shell_exec($cmd)) {
-                return imagecreatefromstring($imageData);
-            }
+            return $blankImage === false ? null : $blankImage;
         }
 
         return null;
     }
 
+    /**
+     * Return one JPEG frame of the original as a string, or null
+     *
+     * Local storage: ffmpeg reads the file in place. Remote storage: ffmpeg
+     * reads a short-lived signed URL by range requests, so the original is
+     * never downloaded whole. If the storage cannot sign, only the first
+     * $ExtractFrameFallbackBytes are copied to a temporary file (enough for
+     * an early frame of a streamable file; an MP4 with its index at the
+     * end then yields no frame).
+     */
+    public function extractFrame()
+    {
+        if (!$storagePath = $this->getStoragePath()) {
+            return null; // phantom
+        }
+
+        $tempPath = null;
+
+        if (!Storage::isRemote('media')) {
+            $input = $this->getFilesystemPath();
+        } elseif (!$input = $this->getTemporaryUrl('original', static::$ExtractFrameUrlTtl)) {
+            $input = $tempPath = static::downloadToTemp($storagePath, static::$ExtractFrameFallbackBytes);
+        }
+
+        if (!$input) {
+            return null;
+        }
+
+        try {
+            $cmd = sprintf(
+                static::$ExtractFrameCommand,
+                escapeshellarg((string) $input),
+                escapeshellarg((string) (int) min(static::$ExtractFramePosition, floor((float) $this->Duration))),
+                escapeshellarg((string) (int) static::$ExtractFrameTimeout)
+            );
+
+            // stderr is discarded: the command line carries a signed URL
+            $frameData = shell_exec($cmd.' 2>/dev/null');
+        } finally {
+            if ($tempPath) {
+                @unlink($tempPath);
+            }
+        }
+
+        return is_string($frameData) && $frameData !== '' ? $frameData : null;
+    }
+
     // static methods
     public static function analyzeFile($filename, $mediaInfo = [])
     {
-        // examine media with avprobe
-        $output = shell_exec("avprobe -of json -show_streams -v quiet $filename");
+        // examine media with ffprobe
+        $output = shell_exec('ffprobe -of json -show_streams -v quiet '.escapeshellarg((string) $filename));
 
         if (!$output || !($output = json_decode($output, true)) || empty($output['streams'])) {
-            throw new MediaTypeException('Unable to examine video with avprobe, ensure lib-avtools is installed on the host system');
+            throw new MediaTypeException('Unable to examine video with ffprobe, ensure ffmpeg is installed on the host system');
         }
 
         // extract video streams
         $videoStreams = array_filter($output['streams'], fn ($streamInfo) => $streamInfo['codec_type'] == 'video');
 
         if (!count($videoStreams)) {
-            throw new MediaTypeException('avprobe did not detect any video streams');
+            throw new MediaTypeException('ffprobe did not detect any video streams');
         }
 
         // convert and write interesting information to mediaInfo

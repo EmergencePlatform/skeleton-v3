@@ -591,7 +591,25 @@ class MediaRequestHandler extends RecordsRequestHandler
 
 
         // fetch thumbnail
-        $thumbPath = $Media->ensureThumbnail($maxWidth, $maxHeight, $fillColor, $cropped);
+        try {
+            $thumbPath = $Media->ensureThumbnail($maxWidth, $maxHeight, $fillColor, $cropped);
+        } catch (\Exception $e) {
+            // no thumbnail can be made for this media (unsupported type, source
+            // missing, frame grab failed): a 404 the browser may retry later,
+            // not the year-long cache sent above
+            header('Cache-Control: no-cache');
+            header_remove('Expires');
+            header_remove('Pragma');
+
+            Emergence\Logger::getLogger()->warning('Thumbnail unavailable for media #{mediaId} ({mimeType}): {exceptionClass}: {exceptionMessage}', [
+                'mediaId' => $Media->ID,
+                'mimeType' => $Media->MIMEType,
+                'exceptionClass' => $e::class,
+                'exceptionMessage' => $e->getMessage()
+            ]);
+
+            return static::throwNotFoundError('Thumbnail could not be created');
+        }
 
 
         // dump it out

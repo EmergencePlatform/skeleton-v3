@@ -40,8 +40,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libpng16-16 libjpeg62-turbo libfreetype6 \
     # imagemagick + ghostscript: PDFMedia/PhotoMedia shell out to `convert`
     # and `gs` for PDF/PSD/TIFF/EPS thumbnails; Debian's ImageMagick policy
-    # blocks the PDF coder by default, so grant it read|write
-    && apt-get install -y --no-install-recommends imagemagick ghostscript \
+    # blocks the PDF coder by default, so grant it read|write.
+    # ffmpeg: VideoMedia grabs a frame for video thumbnails (ffmpeg, run under
+    # coreutils `timeout`) and reads stream info at upload (ffprobe)
+    && apt-get install -y --no-install-recommends imagemagick ghostscript ffmpeg \
     && sed -i 's#<policy domain="coder" rights="none" pattern="PDF" />#<policy domain="coder" rights="read|write" pattern="PDF" />#' /etc/ImageMagick-6/policy.xml \
     && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 

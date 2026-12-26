@@ -55,7 +55,13 @@ class AudioMedia extends Media
 
     public function getImage(array $options = [])
     {
-        return imagecreatefromstring(file_get_contents($this->BlankPath));
+        if (!($iconPath = $this->BlankPath) || !($iconData = @file_get_contents($iconPath))) {
+            return null;
+        }
+
+        $icon = @imagecreatefromstring($iconData);
+
+        return $icon === false ? null : $icon;
     }
 
     public function createPreview()
