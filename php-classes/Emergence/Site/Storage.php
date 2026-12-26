@@ -2,10 +2,8 @@
 
 namespace Emergence\Site;
 
+use DateTimeImmutable;
 use Site;
-use League\Flysystem\FilesystemInterface;
-use League\Flysystem\Filesystem;
-use League\Flysystem\Adapter\Local as LocalAdapter;
 
 class Storage
 {
@@ -85,8 +83,11 @@ class Storage
      * Register filesystem for given bucket id
      *
      * @param string $bucketId
+     * @param mixed $fs a Flysystem filesystem (FilesystemOperator with
+     *                  emergence/php-core on Flysystem 3, FilesystemInterface
+     *                  before)
      */
-    public static function registerFilesystem($bucketId, FilesystemInterface $fs)
+    public static function registerFilesystem($bucketId, $fs)
     {
         static::$filesystems[$bucketId] = $fs;
     }
@@ -97,7 +98,7 @@ class Storage
      *
      * @param string $bucketId
      *
-     * @return FilesystemInterface
+     * @return mixed a Flysystem filesystem (see registerFilesystem())
      */
     public static function getFilesystem($bucketId)
     {
@@ -118,8 +119,7 @@ class Storage
                     )
                 );
             } else {
-                $adapter = new LocalAdapter(static::getLocalStorageRoot().'/'.$bucketId);
-                static::$filesystems[$bucketId] = new Filesystem($adapter);
+                static::$filesystems[$bucketId] = static::createLocalFilesystem(static::getLocalStorageRoot().'/'.$bucketId);
             }
         }
 
@@ -144,20 +144,25 @@ class Storage
      */
     public static function getTemporaryUrl($bucketId, $path, $ttl = 60)
     {
+        if (!static::isRemote($bucketId)) {
+            return null;
+        }
+
         $fs = static::getFilesystem($bucketId);
 
-        if (!$fs instanceof Filesystem) {
-            return null;
-        }
-
-        $adapter = $fs->getAdapter();
-
-        if (!method_exists($adapter, 'getTemporaryUrl')) {
-            return null;
-        }
-
         try {
-            $url = $adapter->getTemporaryUrl($path, time() + (int) $ttl);
+            if (static::isFlysystem3($fs)) {
+                $url = $fs->temporaryUrl($path, new DateTimeImmutable('+'.(int) $ttl.' seconds'));
+            } else {
+                // Flysystem 1 (emergence/php-core before its Flysystem 3 move)
+                $adapter = method_exists($fs, 'getAdapter') ? $fs->getAdapter() : null;
+
+                if (!$adapter || !method_exists($adapter, 'getTemporaryUrl')) {
+                    return null;
+                }
+
+                $url = $adapter->getTemporaryUrl($path, time() + (int) $ttl);
+            }
         } catch (\Exception $e) {
             \Emergence\Logger::getLogger()->warning('Could not sign a URL for {bucketId} storage: {exceptionClass}: {exceptionMessage}', [
                 'bucketId' => $bucketId,
@@ -169,5 +174,155 @@ class Storage
         }
 
         return is_string($url) && $url !== '' ? $url : null;
+    }
+
+    // Flysystem operations for storage code, the same on Flysystem 3
+    // (emergence/php-core after its Flysystem 3 move) and Flysystem 1
+    // (before it). The Flysystem 1 branches can go once every site runs a
+    // php-core on Flysystem 3.
+
+    /**
+     * Whether $fs is a Flysystem 3 filesystem
+     *
+     * @param mixed $fs
+     */
+    public static function isFlysystem3($fs)
+    {
+        return is_a($fs, 'League\\Flysystem\\FilesystemOperator');
+    }
+
+    /**
+     * A local-disk filesystem rooted at $root
+     *
+     * @param string $root
+     *
+     * @return mixed
+     */
+    public static function createLocalFilesystem($root)
+    {
+        if (method_exists(\Emergence\Storage\FilesystemFactory::class, 'createLocal')) {
+            return \Emergence\Storage\FilesystemFactory::createLocal($root);
+        }
+
+        // Flysystem 1: named as strings, since the classes are gone in 3
+        $filesystemClass = implode('\\', ['League', 'Flysystem', 'Filesystem']);
+        $adapterClass = implode('\\', ['League', 'Flysystem', 'Adapter', 'Local']);
+
+        return new $filesystemClass(new $adapterClass($root));
+    }
+
+    /**
+     * Whether a file exists at $path
+     *
+     * @param mixed $fs
+     * @param string $path
+     */
+    public static function fileExists($fs, $path)
+    {
+        return static::isFlysystem3($fs) ? $fs->fileExists($path) : (bool) $fs->has($path);
+    }
+
+    /**
+     * A file's contents, or null when it does not exist. One storage call
+     * on Flysystem 3 when the file is there.
+     *
+     * @param mixed $fs
+     * @param string $path
+     *
+     * @return string|null
+     */
+    public static function read($fs, $path)
+    {
+        if (static::isFlysystem3($fs) && class_exists(\Emergence\Storage\StorageReader::class)) {
+            return \Emergence\Storage\StorageReader::readIfExists($fs, $path);
+        }
+
+        try {
+            $data = $fs->read($path);
+        } catch (\Exception $e) {
+            if (!static::isNotFound($e)) {
+                throw $e;
+            }
+
+            return null;
+        }
+
+        return is_string($data) ? $data : null;
+    }
+
+    /**
+     * A read stream on a file, or null when it does not exist
+     *
+     * @param mixed $fs
+     * @param string $path
+     *
+     * @return resource|null
+     */
+    public static function readStream($fs, $path)
+    {
+        if (static::isFlysystem3($fs) && class_exists(\Emergence\Storage\StorageReader::class)) {
+            return \Emergence\Storage\StorageReader::readStreamIfExists($fs, $path);
+        }
+
+        try {
+            $stream = $fs->readStream($path);
+        } catch (\Exception $e) {
+            if (!static::isNotFound($e)) {
+                throw $e;
+            }
+
+            return null;
+        }
+
+        return is_resource($stream) ? $stream : null;
+    }
+
+    /**
+     * A file's size in bytes, or null when it does not exist
+     *
+     * @param mixed $fs
+     * @param string $path
+     *
+     * @return int|null
+     */
+    public static function fileSize($fs, $path)
+    {
+        try {
+            $size = static::isFlysystem3($fs) ? $fs->fileSize($path) : $fs->getSize($path);
+        } catch (\Exception $e) {
+            if (static::isNotFound($e) || !static::fileExists($fs, $path)) {
+                return null;
+            }
+
+            throw $e;
+        }
+
+        return is_int($size) ? $size : null;
+    }
+
+    /**
+     * Write a stream to $path, replacing any file there
+     *
+     * @param mixed $fs
+     * @param string $path
+     * @param resource $stream
+     *
+     * @return bool
+     */
+    public static function writeStream($fs, $path, $stream)
+    {
+        if (static::isFlysystem3($fs)) {
+            // throws on failure
+            $fs->writeStream($path, $stream);
+
+            return true;
+        }
+
+        return (bool) $fs->putStream($path, $stream);
+    }
+
+    protected static function isNotFound(\Exception $e)
+    {
+        return is_a($e, 'League\\Flysystem\\FileNotFoundException');
     }
 }

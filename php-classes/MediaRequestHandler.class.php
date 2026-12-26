@@ -262,14 +262,10 @@ class MediaRequestHandler extends RecordsRequestHandler
             $fs = Media::getFilesystem();
             $filePath = $Media->getStoragePath($variant);
 
-            try {
-                $size = $fs->getSize($filePath);
-                $fp = $fs->readStream($filePath);
-            } catch (\League\Flysystem\FileNotFoundException) {
-                return static::throwNotFoundError('Media file could not be loaded');
-            }
+            $size = Emergence\Site\Storage::fileSize($fs, $filePath);
+            $fp = $size === null ? null : Emergence\Site\Storage::readStream($fs, $filePath);
 
-            if ($fp === false || $size === false) {
+            if ($fp === null || $size === null) {
                 return static::throwNotFoundError('Media file could not be loaded');
             }
 
@@ -446,14 +442,10 @@ class MediaRequestHandler extends RecordsRequestHandler
         $fs = Media::getFilesystem();
         $storagePath = $Media->getStoragePath();
 
-        try {
-            $size = $fs->getSize($storagePath);
-            $stream = $fs->readStream($storagePath);
-        } catch (\League\Flysystem\FileNotFoundException) {
-            return static::throwNotFoundError('Media file could not be loaded');
-        }
+        $size = Emergence\Site\Storage::fileSize($fs, $storagePath);
+        $stream = $size === null ? null : Emergence\Site\Storage::readStream($fs, $storagePath);
 
-        if ($stream === false) {
+        if ($stream === null) {
             return static::throwNotFoundError('Media file could not be loaded');
         }
 

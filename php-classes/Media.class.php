@@ -248,13 +248,9 @@ class Media extends ActiveRecord
                 } else {
                     $sourceFile = $this->getStoragePath();
 
-                    try {
-                        $fileData = static::getFilesystem()->read($sourceFile);
-                    } catch (\League\Flysystem\FileNotFoundException) {
-                        $fileData = false;
-                    }
+                    $fileData = Storage::read(static::getFilesystem(), $sourceFile);
 
-                    if ($fileData === false) {
+                    if ($fileData === null) {
                         throw new Exception('Could not load media source: '.$sourceFile);
                     }
                 }
@@ -322,7 +318,7 @@ class Media extends ActiveRecord
         $storagePath = $this->getThumbnailStoragePath($maxWidth, $maxHeight, $fillColor, $cropped);
 
         // look for cached thumbnail
-        if (!static::getFilesystem()->has($storagePath)) {
+        if (!Storage::fileExists(static::getFilesystem(), $storagePath)) {
             $this->generateThumbnail($storagePath, $maxWidth, $maxHeight, $fillColor, $cropped);
         }
 
@@ -343,13 +339,7 @@ class Media extends ActiveRecord
     public function fetchThumbnail($maxWidth, $maxHeight, $fillColor = false, $cropped = false)
     {
         $storagePath = $this->getThumbnailStoragePath($maxWidth, $maxHeight, $fillColor, $cropped);
-        $fs = static::getFilesystem();
-
-        if (class_exists(\Emergence\Storage\StorageReader::class)) {
-            $data = \Emergence\Storage\StorageReader::readIfExists($fs, $storagePath);
-        } else {
-            $data = $fs->has($storagePath) ? $fs->read($storagePath) : null;
-        }
+        $data = Storage::read(static::getFilesystem(), $storagePath);
 
         if (is_string($data)) {
             return $data;
@@ -372,7 +362,7 @@ class Media extends ActiveRecord
             $this->createThumbnailImage($tempPath, $maxWidth, $maxHeight, $fillColor, $cropped);
 
             $tempStream = fopen($tempPath, 'rb');
-            static::getFilesystem()->putStream($storagePath, $tempStream);
+            Storage::writeStream(static::getFilesystem(), $storagePath, $tempStream);
 
             if (is_resource($tempStream)) {
                 fclose($tempStream);
@@ -765,7 +755,7 @@ class Media extends ActiveRecord
     /**
      * Get the Flysystem filesystem backing the media storage bucket
      *
-     * @return \League\Flysystem\FilesystemInterface
+     * @return mixed a Flysystem filesystem (see Emergence\Site\Storage)
      */
     public static function getFilesystem()
     {
@@ -824,13 +814,9 @@ class Media extends ActiveRecord
      */
     protected static function downloadToTemp($storagePath, $maxBytes = null)
     {
-        try {
-            $remoteStream = static::getFilesystem()->readStream($storagePath);
-        } catch (\League\Flysystem\FileNotFoundException) {
-            return null;
-        }
+        $remoteStream = Storage::readStream(static::getFilesystem(), $storagePath);
 
-        if ($remoteStream === false) {
+        if ($remoteStream === null) {
             return null;
         }
 
@@ -903,7 +889,7 @@ class Media extends ActiveRecord
         }
 
         // write source file to storage bucket
-        if (!static::getFilesystem()->putStream($this->getStoragePath(), $sourceStream)) {
+        if (!Storage::writeStream(static::getFilesystem(), $this->getStoragePath(), $sourceStream)) {
             throw new \Exception('Failed to write source file to media storage');
         }
 

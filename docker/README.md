@@ -76,7 +76,7 @@ instance serves a site, or when a CLI process writes:
 
 | Cache user | Across instances / CLI writes |
 | --- | --- |
-| ActiveRecord row cache (`$useCache` models), tag-item lists, advisee counts | Keys carry a per-table write generation, so a write through *this* instance (ActiveRecord or raw SQL) retires them at once. A write on another instance, from the CLI or straight to MySQL is seen only after the TTL (300 s) |
+| ActiveRecord row cache (`$useCache` models, people included), tag-item lists, advisee counts | Keys carry a per-table write generation, so a write through *this* instance (ActiveRecord or raw SQL) retires them at once. A write on another instance, from the CLI or straight to MySQL is seen only after the TTL (300 s); for people that includes account level and status of an existing session. Logins and password checks always read the database |
 | Minified JS/CSS bundles, event-handler lists, class config, Sencha package lists | Derived from files in the immutable image: safe |
 | Locale lists, RSS/feed/social widgets, storage auth tokens, DB time-zone support | Have their own TTL or are per-instance by nature: safe |
 | Content-block HTML (`content-block-html/*`), deactivated-people IDs | Cleared on save, no TTL: an edit on one instance (or from the CLI) is not seen by another until it restarts. Unsafe with more than one instance |
