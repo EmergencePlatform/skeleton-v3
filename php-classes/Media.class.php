@@ -798,13 +798,13 @@ class Media extends ActiveRecord
      * storage (read by HTTP range requests), or null when the media bucket
      * is local or cannot sign. See Storage::getTemporaryUrl().
      */
-    public function getTemporaryUrl($variant = 'original', $ttl = 60)
+    public function getTemporaryUrl($variant = 'original', $ttl = 60, array $signingOptions = [])
     {
         if (!Storage::isRemote('media') || !($storagePath = $this->getStoragePath($variant))) {
             return null;
         }
 
-        return Storage::getTemporaryUrl('media', $storagePath, $ttl);
+        return Storage::getTemporaryUrl('media', $storagePath, $ttl, $signingOptions);
     }
 
     /**

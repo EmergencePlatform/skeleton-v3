@@ -139,10 +139,13 @@ class Storage
      * @param string $bucketId
      * @param string $path bucket-relative object path
      * @param int $ttl seconds until the URL expires
+     * @param array<string,mixed> $signingOptions options for Google Cloud
+     *     Storage's StorageObject::signedUrl(), such as responseType and
+     *     responseDisposition to set headers on the response
      *
      * @return string|null
      */
-    public static function getTemporaryUrl($bucketId, $path, $ttl = 60)
+    public static function getTemporaryUrl($bucketId, $path, $ttl = 60, array $signingOptions = [])
     {
         if (!static::isRemote($bucketId)) {
             return null;
@@ -152,7 +155,11 @@ class Storage
 
         try {
             if (static::isFlysystem3($fs)) {
-                $url = $fs->temporaryUrl($path, new DateTimeImmutable('+'.(int) $ttl.' seconds'));
+                $url = $fs->temporaryUrl(
+                    $path,
+                    new DateTimeImmutable('+'.(int) $ttl.' seconds'),
+                    ['gcp_signing_options' => $signingOptions]
+                );
             } else {
                 // Flysystem 1 (emergence/php-core before its Flysystem 3 move)
                 $adapter = method_exists($fs, 'getAdapter') ? $fs->getAdapter() : null;
@@ -161,7 +168,7 @@ class Storage
                     return null;
                 }
 
-                $url = $adapter->getTemporaryUrl($path, time() + (int) $ttl);
+                $url = $adapter->getTemporaryUrl($path, time() + (int) $ttl, $signingOptions);
             }
         } catch (\Exception $e) {
             \Emergence\Logger::getLogger()->warning('Could not sign a URL for {bucketId} storage: {exceptionClass}: {exceptionMessage}', [
