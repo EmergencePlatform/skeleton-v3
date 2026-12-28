@@ -427,6 +427,24 @@ parameters:
 			path: php-classes/ActiveRecord.class.php
 
 		-
+			message: '#^Call to function method_exists\(\) with ''DB'' and ''getTableCacheGenera…'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 3
+			path: php-classes/ActiveRecord.class.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ''DB'' and ''getTimezone'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: php-classes/ActiveRecord.class.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ''DB'' and ''getWriteGeneration'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: php-classes/ActiveRecord.class.php
+
+		-
 			message: '#^Call to static method ActiveRecord\:\:getSubClasses\(\) with incorrect case\: getSubclasses$#'
 			identifier: staticMethod.nameCase
 			count: 1
@@ -2659,9 +2677,21 @@ parameters:
 			path: php-classes/Emergence/Site/RequestHandler.php
 
 		-
+			message: '#^Call to function method_exists\(\) with ''Emergence\\\\Storage\\\\FilesystemFactory'' and ''createLocal'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: php-classes/Emergence/Site/Storage.php
+
+		-
 			message: '#^Construct empty\(\) is not allowed\. Use more strict comparison\.$#'
 			identifier: empty.notAllowed
 			count: 2
+			path: php-classes/Emergence/Site/Storage.php
+
+		-
+			message: '#^Instantiated class League\\Flysystem\\Adapter\\Local not found\.$#'
+			identifier: class.notFound
+			count: 1
 			path: php-classes/Emergence/Site/Storage.php
 
 		-
@@ -4710,6 +4740,12 @@ parameters:
 		-
 			message: '#^Access to an undefined property Tag\:\:\$isDirty\.$#'
 			identifier: property.notFound
+			count: 1
+			path: php-classes/Tag.class.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ''DB'' and ''getTableCacheGenera…'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
 			count: 1
 			path: php-classes/Tag.class.php
 
