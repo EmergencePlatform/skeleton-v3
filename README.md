@@ -47,6 +47,10 @@ plumbing per activity. The event is just the tick: names carry no purpose
 (that lives in handlers) and no time-of-day (that is the scheduler's
 business).
 
+The skeleton ships one handler itself, `daily/90_prune-sessions.php`: it
+deletes sessions idle longer than `Session::$timeout` (or, where a site turns
+that off, `Session::$cookieExpires`) plus `Session::$pruneMargin`.
+
 ## Scope
 
 Initial scope is the minimal set proven to boot and render Slate on

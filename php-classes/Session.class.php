@@ -10,6 +10,7 @@ class Session extends ActiveRecord
     public static $cookieExpires = false;
     public static $cookieSameSite = 'Lax';
     public static $timeout = 3600;
+    public static $pruneMargin = 604800; // 7 days, on top of the longest a session can stay idle
 
     // support subclassing
     public static $rootClass = self::class;
@@ -161,6 +162,72 @@ class Session extends ActiveRecord
         $Session->save();
 
         return $Session;
+    }
+
+    /**
+     * Unix time before which an idle session can no longer be resumed, or null
+     * when sessions have no end.
+     *
+     * $timeout is what updateSession() enforces. A site that turns it off keeps
+     * a session usable for as long as the browser keeps the cookie, which is
+     * renewed on every request.
+     */
+    public static function getStaleCutoff(): ?int
+    {
+        $idleLimit = (int)(static::$timeout ? static::$timeout : static::$cookieExpires);
+
+        return $idleLimit > 0 ? time() - $idleLimit - static::$pruneMargin : null;
+    }
+
+    /**
+     * Delete sessions idle since before getStaleCutoff(), never the current one.
+     *
+     * LastRequest has no index, so stale rows are found with plain reads that
+     * walk the primary key, and deleted by ID in small batches: one big DELETE
+     * would lock every row it scans, live sessions included.
+     *
+     * @return array{deleted: int, complete: bool} complete is false when $timeLimit (seconds) ran out first
+     */
+    public static function pruneStale(int $batchSize = 1000, int $timeLimit = 120): array
+    {
+        $deleted = 0;
+        $cutoff = static::getStaleCutoff();
+
+        if ($cutoff === null) {
+            return ['deleted' => 0, 'complete' => true];
+        }
+
+        $deadline = time() + $timeLimit;
+        $currentId = isset($GLOBALS['Session']) ? (int)$GLOBALS['Session']->ID : 0;
+        $staleCondition = sprintf('COALESCE(LastRequest, Created) < FROM_UNIXTIME(%u) AND ID != %u', $cutoff, $currentId);
+        $lastId = 0;
+
+        do {
+            $ids = array_map(intval(...), DB::allValues(
+                'ID',
+                'SELECT ID FROM `%s` WHERE ID > %u AND %s ORDER BY ID LIMIT %u',
+                [static::$tableName, $lastId, $staleCondition, $batchSize]
+            ));
+
+            if ($ids === []) {
+                break;
+            }
+
+            // the condition is repeated in case a session was used since the read
+            DB::nonQuery(
+                'DELETE FROM `%s` WHERE ID IN (%s) AND %s',
+                [static::$tableName, implode(',', $ids), $staleCondition]
+            );
+
+            $deleted += DB::affectedRows();
+            $lastId = end($ids);
+
+            if (time() >= $deadline) {
+                return ['deleted' => $deleted, 'complete' => count($ids) < $batchSize];
+            }
+        } while (count($ids) === $batchSize);
+
+        return ['deleted' => $deleted, 'complete' => true];
     }
 
     public function save($deep = true)
