@@ -114,6 +114,9 @@ class Media extends ActiveRecord
     protected $_filesystemPath;
     protected $_mediaInfo;
 
+    // paths created by downloadToTemp() and not yet deleted, as keys
+    protected static $_tempCopies = [];
+
     public static function __classLoaded()
     {
         parent::__classLoaded();
@@ -225,10 +228,18 @@ class Media extends ActiveRecord
             case 'image/tiff':
 
                 //Converts PSD to PNG temporarily on the real file system.
+                $localPath = $this->getLocalPath();
                 $tempFile = tempnam('/tmp', 'media_convert');
-                exec("convert -density 100 ".escapeshellarg((string) $this->getLocalPath())."[0] -flatten $tempFile.png");
 
-                return imagecreatefrompng("$tempFile.png");
+                try {
+                    exec("convert -density 100 ".escapeshellarg((string) $localPath)."[0] -flatten $tempFile.png");
+
+                    return imagecreatefrompng("$tempFile.png");
+                } finally {
+                    static::deleteTempCopy($localPath);
+                    @unlink($tempFile);
+                    @unlink("$tempFile.png");
+                }
 
             case 'application/pdf':
 
@@ -236,7 +247,13 @@ class Media extends ActiveRecord
 
             case 'application/postscript':
 
-                return imagecreatefromstring(shell_exec("gs -r150 -dEPSCrop -dNOPAUSE -dBATCH -sDEVICE=png48 -sOutputFile=- -q ".escapeshellarg((string) $this->getLocalPath())));
+                $localPath = $this->getLocalPath();
+
+                try {
+                    return imagecreatefromstring(shell_exec("gs -r150 -dEPSCrop -dNOPAUSE -dBATCH -sDEVICE=png48 -sOutputFile=- -q ".escapeshellarg((string) $localPath)));
+                } finally {
+                    static::deleteTempCopy($localPath);
+                }
 
             default:
                 if ($this->isPhantom) {
@@ -398,43 +415,47 @@ class Media extends ActiveRecord
         $thumbHeight = $maxHeight;
 
         if ($cropped && extension_loaded('imagick') && ($localSourcePath = $this->getLocalPath())) {
-            $originalTimeLimit = ini_get('max_execution_time');
+            try {
+                $originalTimeLimit = ini_get('max_execution_time');
 
-            // check for existing facedetect job
-            $cacheKey = "facedetect:{$thumbPath}";
-            $faceDetectTime = Cache::fetch($cacheKey);
+                // check for existing facedetect job
+                $cacheKey = "facedetect:{$thumbPath}";
+                $faceDetectTime = Cache::fetch($cacheKey);
 
-            // a parallel or dead worker is already working on this thumb
-            if ($faceDetectTime) {
-                // wait for existing job to finish or timeout
-                while (time() - $faceDetectTime < static::$faceDetectionTimeLimit) {
-                    sleep(1);
+                // a parallel or dead worker is already working on this thumb
+                if ($faceDetectTime) {
+                    // wait for existing job to finish or timeout
+                    while (time() - $faceDetectTime < static::$faceDetectionTimeLimit) {
+                        sleep(1);
+                    }
+
+                    // other worker succeeded, we're done
+                    if (file_exists($thumbPath)) {
+                        return true;
+                    }
+
+                    // disable face detection because it already failed for this thumb
+                    static::$useFaceDetection = false;
                 }
 
-                // other worker succeeded, we're done
-                if (file_exists($thumbPath)) {
-                    return true;
+                if (static::$useFaceDetection && extension_loaded('facedetect')) {
+                    Cache::store($cacheKey, time());
+                    set_time_limit(static::$faceDetectionTimeLimit);
+
+                    $cropper = new CropFace($localSourcePath);
+                } else {
+                    $cropper = new stojg\crop\CropEntropy($localSourcePath);
                 }
 
-                // disable face detection because it already failed for this thumb
-                static::$useFaceDetection = false;
+                $croppedImage = $cropper->resizeAndCrop($thumbWidth, $thumbHeight);
+
+                $croppedImage->writeimage($thumbPath);
+
+                set_time_limit($originalTimeLimit);
+                Cache::delete($cacheKey);
+            } finally {
+                static::deleteTempCopy($localSourcePath);
             }
-
-            if (static::$useFaceDetection && extension_loaded('facedetect')) {
-                Cache::store($cacheKey, time());
-                set_time_limit(static::$faceDetectionTimeLimit);
-
-                $cropper = new CropFace($localSourcePath);
-            } else {
-                $cropper = new stojg\crop\CropEntropy($localSourcePath);
-            }
-
-            $croppedImage = $cropper->resizeAndCrop($thumbWidth, $thumbHeight);
-
-            $croppedImage->writeimage($thumbPath);
-
-            set_time_limit($originalTimeLimit);
-            Cache::delete($cacheKey);
         } else {
             // load source image
             if (!$srcImage = $this->getImage()) {
@@ -779,6 +800,9 @@ class Media extends ActiveRecord
      * Get a local filesystem path to a variant of this media, materializing
      * a temporary copy when the media bucket is remote (e.g. object storage).
      * Returns null if the media is phantom or the file cannot be read.
+     *
+     * Pass the path to deleteTempCopy() after its last use: that deletes a
+     * temporary copy and leaves a stored original alone.
      */
     public function getLocalPath($variant = 'original')
     {
@@ -821,8 +845,17 @@ class Media extends ActiveRecord
         }
 
         $tempPath = tempnam(sys_get_temp_dir(), 'media-local-');
+        self::$_tempCopies[$tempPath] = true;
+
         $localStream = fopen($tempPath, 'wb');
-        stream_copy_to_stream($remoteStream, $localStream, $maxBytes === null ? null : (int) $maxBytes);
+
+        try {
+            stream_copy_to_stream($remoteStream, $localStream, $maxBytes === null ? null : (int) $maxBytes);
+        } catch (\Throwable $e) {
+            static::deleteTempCopy($tempPath);
+            throw $e;
+        }
+
         fclose($localStream);
 
         if (is_resource($remoteStream)) {
@@ -830,6 +863,19 @@ class Media extends ActiveRecord
         }
 
         return $tempPath;
+    }
+
+    /**
+     * Delete a local file if, and only if, downloadToTemp() created it. Any
+     * other path (an original in local storage, a blank image, null) is
+     * left alone, so this is safe to call on any getLocalPath() result.
+     */
+    public static function deleteTempCopy($path)
+    {
+        if ($path && isset(self::$_tempCopies[$path])) {
+            unset(self::$_tempCopies[$path]);
+            @unlink($path);
+        }
     }
 
     /**

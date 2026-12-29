@@ -48,19 +48,25 @@ class PDFMedia extends Media
     // public methods
     public function getImage(array $options = [])
     {
-        foreach ([$this->getLocalPath(), $this->BlankPath] as $sourcePath) {
-            if (!$sourcePath) {
-                continue;
+        $localPath = $this->getLocalPath();
+
+        try {
+            foreach ([$localPath, $this->BlankPath] as $sourcePath) {
+                if (!$sourcePath) {
+                    continue;
+                }
+
+                $cmd = sprintf(static::$extractPageCommand, escapeshellarg(sprintf('%s[%u]', $sourcePath, static::$extractPageIndex)));
+
+                if ($imageData = shell_exec($cmd)) {
+                    return imagecreatefromstring($imageData);
+                }
             }
 
-            $cmd = sprintf(static::$extractPageCommand, escapeshellarg(sprintf('%s[%u]', $sourcePath, static::$extractPageIndex)));
-
-            if ($imageData = shell_exec($cmd)) {
-                return imagecreatefromstring($imageData);
-            }
+            return null;
+        } finally {
+            static::deleteTempCopy($localPath);
         }
-
-        return null;
     }
 
     // static methods
