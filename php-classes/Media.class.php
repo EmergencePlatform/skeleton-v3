@@ -114,7 +114,7 @@ class Media extends ActiveRecord
     protected $_filesystemPath;
     protected $_mediaInfo;
 
-    // paths created by downloadToTemp() and not yet deleted, as keys
+    // paths created by downloadToTemp() and not yet deleted, keyed by path
     protected static $_tempCopies = [];
 
     public static function __classLoaded()
@@ -845,7 +845,7 @@ class Media extends ActiveRecord
         }
 
         $tempPath = tempnam(sys_get_temp_dir(), 'media-local-');
-        self::$_tempCopies[$tempPath] = true;
+        self::$_tempCopies[$tempPath] = $tempPath;
 
         $localStream = fopen($tempPath, 'wb');
 
@@ -873,8 +873,9 @@ class Media extends ActiveRecord
     public static function deleteTempCopy($path)
     {
         if ($path && isset(self::$_tempCopies[$path])) {
+            $tempPath = self::$_tempCopies[$path];
             unset(self::$_tempCopies[$path]);
-            @unlink($path);
+            @unlink($tempPath);
         }
     }
 
