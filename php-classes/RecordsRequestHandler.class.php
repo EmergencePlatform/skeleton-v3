@@ -12,6 +12,13 @@ abstract class RecordsRequestHandler extends RequestHandler
     public static $browseOrder = false;
     public static $browseConditions = false;
     public static $browseLimitDefault = false;
+
+    /**
+     * Most records one browse request may load, whatever ?limit= asks for
+     * (including ?limit=0, no limit). false leaves requests uncapped.
+     */
+    public static $browseLimitMax = false;
+
     public static $editableFields = false;
     public static $searchConditions = false;
     public static $browseCalcFoundRows = true;
@@ -205,6 +212,10 @@ abstract class RecordsRequestHandler extends RequestHandler
         }
 
         $limit = isset($_REQUEST['limit']) && ctype_digit($_REQUEST['limit']) ? (int)$_REQUEST['limit'] : static::$browseLimitDefault;
+        if (static::$browseLimitMax && (!$limit || $limit > static::$browseLimitMax)) {
+            $limit = static::$browseLimitMax;
+        }
+
         $offset = isset($_REQUEST['offset']) && ctype_digit($_REQUEST['offset']) ? (int)$_REQUEST['offset'] : false;
 
         if (!empty($_REQUEST['sort'])) {
