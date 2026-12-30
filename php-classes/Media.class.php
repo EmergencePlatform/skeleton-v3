@@ -95,6 +95,14 @@ class Media extends ActiveRecord
     public static $defaultFilenameFormat = 'default.%s.jpg';
     public static $newDirectoryPermissions = 0775;
     public static $newFilePermissions = 0664;
+    /**
+     * Most memory one request may be given to decode an image, in bytes.
+     * An image that needs more gets no thumbnail (404) instead of killing
+     * the request. Counts against the container: keep it well below the
+     * container's memory.
+     */
+    public static $maxImageMemory = 402653184; // 384M
+
     public static $useFaceDetection = true;
     public static $faceDetectionTimeLimit = 10;
 
@@ -272,9 +280,13 @@ class Media extends ActiveRecord
                     }
                 }
 
+                $exifData = $this->MIMEType == 'image/jpeg' ? static::readExifData($fileData) : false;
+
+                static::reserveImageMemory($fileData, !empty($exifData['Orientation']) && $exifData['Orientation'] > 2);
+
                 $image = imagecreatefromstring($fileData);
 
-                if ($this->MIMEType == 'image/jpeg' && ($exifData = static::readExifData($fileData)) && !empty($exifData['Orientation'])) {
+                if ($exifData && !empty($exifData['Orientation'])) {
                     switch ($exifData['Orientation']) {
                         case 1: // nothing
                             break;
@@ -877,6 +889,56 @@ class Media extends ActiveRecord
             unset(self::$_tempCopies[$path]);
             @unlink($tempPath);
         }
+    }
+
+    /**
+     * Make room to decode an image: raise this request's memory limit to what
+     * the image needs, up to $maxImageMemory, or throw when it needs more.
+     *
+     * GD keeps the whole decoded image in PHP's memory, so an image of modest
+     * file size can need hundreds of megabytes, and running out is a fatal
+     * error no caller can catch.
+     *
+     * @param string $fileData
+     * @param bool $rotated whether the caller will rotate the image, which holds two copies
+     */
+    protected static function reserveImageMemory($fileData, $rotated = false): void
+    {
+        $limit = ini_parse_quantity((string) ini_get('memory_limit'));
+
+        if ($limit <= 0 || !$info = @getimagesizefromstring($fileData)) {
+            return;
+        }
+
+        // bytes per pixel while decoding: 4 for a truecolor image, 1 for a
+        // palette image, and for PNG also the raw pixels, read in one piece
+        switch ($info[2]) {
+            case IMAGETYPE_PNG:
+                // keyed by the header's color type: gray, RGB, palette, gray+alpha, RGBA
+                $bytesPerPixel = [0 => 2, 2 => 7, 3 => 2, 4 => 6, 6 => 8][ord($fileData[25])] ?? 8;
+                break;
+            case IMAGETYPE_GIF:
+                $bytesPerPixel = 1;
+                break;
+            case IMAGETYPE_JPEG:
+                $bytesPerPixel = $rotated ? 8 : 4;
+                break;
+            default:
+                $bytesPerPixel = 8;
+        }
+
+        // 32M covers the thumbnail itself, row pointers and the rest of the request
+        $needed = memory_get_usage(true) + $info[0] * $info[1] * $bytesPerPixel + 32 * 1024 * 1024;
+
+        if ($needed <= $limit) {
+            return;
+        }
+
+        if ($needed > static::$maxImageMemory) {
+            throw new Exception(sprintf('Image is too large to decode: %ux%u needs about %uM', $info[0], $info[1], $needed / 1024 / 1024));
+        }
+
+        ini_set('memory_limit', (string) $needed);
     }
 
     /**
