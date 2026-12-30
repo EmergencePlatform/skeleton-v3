@@ -46,6 +46,10 @@ abstract class AbstractRequestHandler extends \RecordsRequestHandler
         if (!$GLOBALS['Session']->hasAccountLevel('Staff') || empty($_GET['showall'])) {
             $conditions['Status'] = 'Published';
             $conditions[] = 'Published IS NULL OR Published <= CURRENT_TIMESTAMP';
+
+            if (is_a(static::$recordClass, AbstractContent::class, true)) {
+                $conditions = static::$recordClass::addAuthorConditions($conditions);
+            }
         }
 
         return parent::handleBrowseRequest($options, $conditions, $responseID, $responseData);

@@ -136,12 +136,46 @@ abstract class AbstractContent extends \VersionedRecord
             return false;
         }
 
+        // ... or content that is hidden along with its author
+        if ($this->isHiddenWithAuthor()) {
+            return false;
+        }
+
         // only logged-in users can view non-public content
         if ($this->Visibility != 'Public' && (!$User || !$User->hasAccountLevel('User'))) {
             return false;
         }
 
         return true;
+    }
+
+    /**
+     * Whether this is hidden because of who wrote it, whatever its Status;
+     * see BlogPost::$hideDisabledAuthors
+     */
+    protected function isHiddenWithAuthor(): bool
+    {
+        return false;
+    }
+
+    /**
+     * Add to a list's conditions the one that leaves out content hidden along
+     * with its author. Returns them untouched when there is nothing to hide;
+     * see BlogPost::$hideDisabledAuthors
+     *
+     * The condition goes in without a key, so it stands beside any AuthorID
+     * condition the list already has.
+     */
+    public static function addAuthorConditions(array $conditions): array
+    {
+        // a list across all classes of content
+        if (static::class === self::class) {
+            foreach (BlogPost::addAuthorConditions([]) as $condition) {
+                $conditions[] = sprintf('Class NOT IN %s OR %s', static::quoteValue(BlogPost::getPostClasses()), $condition);
+            }
+        }
+
+        return $conditions;
     }
 
     public static function getAllPublishedByContextObject(ActiveRecord $Context, $options = [])
@@ -161,6 +195,8 @@ abstract class AbstractContent extends \VersionedRecord
         if (static::class != self::class) {
             $options['conditions']['Class'] = static::class;
         }
+
+        $options['conditions'] = static::addAuthorConditions($options['conditions']);
 
         return static::getAllByContextObject($Context, $options);
     }
@@ -183,6 +219,8 @@ abstract class AbstractContent extends \VersionedRecord
         if (static::class != self::class) {
             $options['conditions']['Class'] = static::class;
         }
+
+        $options['conditions'] = static::addAuthorConditions($options['conditions']);
 
         return static::getAllByWhere($options['conditions'], $options);
     }

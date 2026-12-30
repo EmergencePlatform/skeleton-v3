@@ -1,5 +1,7 @@
 <?php
 
+use Emergence\CMS\BlogPost;
+
 class TagItem extends ActiveRecord
 {
     public static $tableName = 'tag_items';
@@ -108,6 +110,10 @@ class TagItem extends ActiveRecord
 
         if (!empty($options['Class'])) {
             $options['classConditions'] = $options['Class']::mapConditions($options['classConditions']);
+        }
+
+        if (BlogPost::$hideDisabledAuthors) {
+            $options['itemConditions'][] = BlogPost::getTagItemCondition();
         }
 
         $options['itemConditions'] = TagItem::mapConditions($options['itemConditions']);

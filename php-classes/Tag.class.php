@@ -1,5 +1,7 @@
 <?php
 
+use Emergence\CMS\AbstractContent;
+use Emergence\CMS\BlogPost;
 use Emergence\People\Person;
 
 class Tag extends ActiveRecord
@@ -308,6 +310,10 @@ class Tag extends ActiveRecord
             $where[] = sprintf('`%s` = "%s"', TagItem::getColumnName('ContextClass'), $options['contextClass']);
         }
 
+        if (BlogPost::$hideDisabledAuthors) {
+            $where[] = BlogPost::getTagItemCondition();
+        }
+
         return TagItem::instantiateRecords(DB::allRecords(
             'SELECT * FROM `%s` WHERE (%s) ORDER BY rand() %s',
             [
@@ -375,6 +381,10 @@ class Tag extends ActiveRecord
             $classWhere = [];
         }
 
+        if (is_a($class, AbstractContent::class, true)) {
+            $classWhere = $class::addAuthorConditions($classWhere);
+        }
+
         // return objects
         $classQuery = sprintf(
             'SELECT %s'
@@ -419,6 +429,15 @@ class Tag extends ActiveRecord
     public static function filterTagsByPrefix(array $tags, $prefix)
     {
         return array_filter($tags, fn ($Tag) => $Tag->HandlePrefix == $prefix);
+    }
+
+    /**
+     * Number of items to show for this tag: all of them, or those the user can
+     * read when posts are hidden along with their author
+     */
+    public function getItemsCount(): int
+    {
+        return count(BlogPost::$hideDisabledAuthors ? $this->getReadableItems() : $this->getValue('Items'));
     }
 
     public function getReadableItems()

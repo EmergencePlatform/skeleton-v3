@@ -6,7 +6,7 @@
     {$Tag = $data}
 
     <header class="page-header">
-        <h2 class="header-title">{$Tag->Items|count|number_format} {tif $count == 1 ? item : items} tagged “{$Tag->Title|escape}”</h2>
+        <h2 class="header-title">{$Tag->getItemsCount()|number_format} {tif $count == 1 ? item : items} tagged “{$Tag->Title|escape}”</h2>
     </header>
 
     <section class="page-section">

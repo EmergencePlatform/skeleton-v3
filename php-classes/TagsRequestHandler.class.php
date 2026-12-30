@@ -1,5 +1,7 @@
 <?php
 
+use Emergence\CMS\BlogPost;
+
 class TagsRequestHandler extends RecordsRequestHandler
 {
     // RecordRequestHandler configuration
@@ -56,6 +58,13 @@ class TagsRequestHandler extends RecordsRequestHandler
 
         if (!empty($_REQUEST['Class']) && Validators::className($_REQUEST['Class'])) {
             $conditions['ContextClass'] = $_REQUEST['Class'];
+        }
+
+        // as in lists of posts, Staff can ask to see all
+        $showAll = !in_array($_GET['showall'] ?? '', ['', '0'], true) && $GLOBALS['Session']->hasAccountLevel('Staff');
+
+        if (BlogPost::$hideDisabledAuthors && !$showAll) {
+            $conditions[] = BlogPost::getTagItemCondition();
         }
 
         return static::respond('tagItems', [
