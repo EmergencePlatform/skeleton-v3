@@ -45,11 +45,25 @@ class SitemapRequestHandler extends \RequestHandler
         return 'https://'.($primaryHostname !== false && $primaryHostname !== '' ? $primaryHostname : \Site::getConfig('primary_hostname'));
     }
 
+    // what the count and the chunks both select, so that they agree
+    protected static function publishedWhere($class)
+    {
+        $where = sprintf('Class = "%s" AND Status = "Published" AND Handle IS NOT NULL', \DB::escape($class));
+
+        if (is_a($class, AbstractContent::class, true)) {
+            foreach ($class::addAuthorConditions([]) as $condition) {
+                $where .= ' AND ('.$condition.')';
+            }
+        }
+
+        return $where;
+    }
+
     protected static function publishedCount($class)
     {
         return (int)\DB::oneValue(
-            'SELECT COUNT(*) FROM `%s` WHERE Class = "%s" AND Status = "Published" AND Handle IS NOT NULL',
-            [$class::$tableName, \DB::escape($class)]
+            'SELECT COUNT(*) FROM `%s` WHERE %s',
+            [$class::$tableName, static::publishedWhere($class)]
         );
     }
 
@@ -78,8 +92,8 @@ class SitemapRequestHandler extends \RequestHandler
         $offset = ($chunk - 1) * static::$chunkSize;
 
         $rows = \DB::allRecords(
-            'SELECT Handle, Modified FROM `%s` WHERE Class = "%s" AND Status = "Published" AND Handle IS NOT NULL ORDER BY ID LIMIT %u, %u',
-            [$class::$tableName, \DB::escape($class), $offset, static::$chunkSize]
+            'SELECT Handle, Modified FROM `%s` WHERE %s ORDER BY ID LIMIT %u, %u',
+            [$class::$tableName, static::publishedWhere($class), $offset, static::$chunkSize]
         );
 
         echo '<?xml version="1.0" encoding="UTF-8"?>', "\n";

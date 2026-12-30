@@ -46,9 +46,21 @@ abstract class AbstractRequestHandler extends \RecordsRequestHandler
         if (!$GLOBALS['Session']->hasAccountLevel('Staff') || empty($_GET['showall'])) {
             $conditions['Status'] = 'Published';
             $conditions[] = 'Published IS NULL OR Published <= CURRENT_TIMESTAMP';
+            $conditions = static::$recordClass::addAuthorConditions($conditions);
         }
 
         return parent::handleBrowseRequest($options, $conditions, $responseID, $responseData);
+    }
+
+    public static function respond($responseID, $responseData = [], $responseMode = false)
+    {
+        // a list's response repeats its conditions: leave out the one on authors
+        if (is_array($responseData['conditions'] ?? null)) {
+            $authorConditions = static::$recordClass::addAuthorConditions([]);
+            $responseData['conditions'] = array_merge(array_filter($responseData['conditions'], fn ($condition) => !in_array($condition, $authorConditions, true)));
+        }
+
+        return parent::respond($responseID, $responseData, $responseMode);
     }
 
     public static function getRecordByHandle($handle)

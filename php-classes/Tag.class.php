@@ -1,5 +1,7 @@
 <?php
 
+use Emergence\CMS\AbstractContent;
+use Emergence\CMS\BlogPost;
 use Emergence\People\Person;
 
 class Tag extends ActiveRecord
@@ -308,6 +310,8 @@ class Tag extends ActiveRecord
             $where[] = sprintf('`%s` = "%s"', TagItem::getColumnName('ContextClass'), $options['contextClass']);
         }
 
+        $where = BlogPost::addTagItemConditions($where);
+
         return TagItem::instantiateRecords(DB::allRecords(
             'SELECT * FROM `%s` WHERE (%s) ORDER BY rand() %s',
             [
@@ -375,6 +379,10 @@ class Tag extends ActiveRecord
             $classWhere = [];
         }
 
+        if (is_a($class, AbstractContent::class, true)) {
+            $classWhere = $class::addAuthorConditions($classWhere);
+        }
+
         // return objects
         $classQuery = sprintf(
             'SELECT %s'
@@ -419,6 +427,18 @@ class Tag extends ActiveRecord
     public static function filterTagsByPrefix(array $tags, $prefix)
     {
         return array_filter($tags, fn ($Tag) => $Tag->HandlePrefix == $prefix);
+    }
+
+    /**
+     * Number of items to show for this tag: without posts that are hidden along
+     * with their author, except to Staff
+     */
+    public function getItemsCount(): int
+    {
+        $conditions = ['TagID' => $this->getValue('ID')];
+        $User = static::getUserFromEnvironment();
+
+        return TagItem::getCount($User && $User->hasAccountLevel('Staff') ? $conditions : BlogPost::addTagItemConditions($conditions));
     }
 
     public function getReadableItems()

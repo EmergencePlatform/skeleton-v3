@@ -134,6 +134,10 @@ class SearchRequestHandler extends RequestHandler
 
             $options['conditions'][] = implode(' OR ', $matchConditions);
 
+            if (is_a($className, Emergence\CMS\AbstractContent::class, true)) {
+                $options['conditions'] = $className::addAuthorConditions($options['conditions']);
+            }
+
             $tableAlias = $className::getTableAlias();
             try {
                 if (isset($Tag)) {
