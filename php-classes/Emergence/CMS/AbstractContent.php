@@ -136,8 +136,9 @@ abstract class AbstractContent extends \VersionedRecord
             return false;
         }
 
-        // ... or content that is hidden along with its author
-        if ($this->isHiddenWithAuthor()) {
+        // ... or content that is hidden along with its author; a script that
+        // runs as nobody still can, to work on all content
+        if (($User || PHP_SAPI !== 'cli') && $this->isHiddenWithAuthor()) {
             return false;
         }
 
@@ -150,8 +151,7 @@ abstract class AbstractContent extends \VersionedRecord
     }
 
     /**
-     * Whether this is hidden because of who wrote it, whatever its Status;
-     * see BlogPost::$hideDisabledAuthors
+     * Whether this is hidden because of who wrote it, whatever its Status
      */
     protected function isHiddenWithAuthor(): bool
     {
@@ -160,8 +160,7 @@ abstract class AbstractContent extends \VersionedRecord
 
     /**
      * Add to a list's conditions the one that leaves out content hidden along
-     * with its author. Returns them untouched when there is nothing to hide;
-     * see BlogPost::$hideDisabledAuthors
+     * with its author. Returns them untouched when there is nothing to hide.
      *
      * The condition goes in without a key, so it stands beside any AuthorID
      * condition the list already has.
@@ -176,6 +175,17 @@ abstract class AbstractContent extends \VersionedRecord
         }
 
         return $conditions;
+    }
+
+    public static function getAllRecordsByWhere($conditions = [], $options = [])
+    {
+        // each record gets checked against these once the list is read: a query
+        // for them at that point would change what DB::foundRows() returns
+        if (($options['calcFoundRows'] ?? false) !== false) {
+            BlogPost::getDisabledAuthorIds();
+        }
+
+        return parent::getAllRecordsByWhere($conditions, $options);
     }
 
     public static function getAllPublishedByContextObject(ActiveRecord $Context, $options = [])

@@ -310,9 +310,7 @@ class Tag extends ActiveRecord
             $where[] = sprintf('`%s` = "%s"', TagItem::getColumnName('ContextClass'), $options['contextClass']);
         }
 
-        if (BlogPost::$hideDisabledAuthors) {
-            $where[] = BlogPost::getTagItemCondition();
-        }
+        $where = BlogPost::addTagItemConditions($where);
 
         return TagItem::instantiateRecords(DB::allRecords(
             'SELECT * FROM `%s` WHERE (%s) ORDER BY rand() %s',
@@ -432,12 +430,15 @@ class Tag extends ActiveRecord
     }
 
     /**
-     * Number of items to show for this tag: all of them, or those the user can
-     * read when posts are hidden along with their author
+     * Number of items to show for this tag: without posts that are hidden along
+     * with their author, except to Staff
      */
     public function getItemsCount(): int
     {
-        return count(BlogPost::$hideDisabledAuthors ? $this->getReadableItems() : $this->getValue('Items'));
+        $conditions = ['TagID' => $this->getValue('ID')];
+        $User = static::getUserFromEnvironment();
+
+        return TagItem::getCount($User && $User->hasAccountLevel('Staff') ? $conditions : BlogPost::addTagItemConditions($conditions));
     }
 
     public function getReadableItems()

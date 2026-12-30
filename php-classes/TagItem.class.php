@@ -112,11 +112,7 @@ class TagItem extends ActiveRecord
             $options['classConditions'] = $options['Class']::mapConditions($options['classConditions']);
         }
 
-        if (BlogPost::$hideDisabledAuthors) {
-            $options['itemConditions'][] = BlogPost::getTagItemCondition();
-        }
-
-        $options['itemConditions'] = TagItem::mapConditions($options['itemConditions']);
+        $options['itemConditions'] = TagItem::mapConditions(BlogPost::addTagItemConditions($options['itemConditions']));
 
         // build query
         if (!empty($options['classConditions'])) {

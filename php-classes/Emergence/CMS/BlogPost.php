@@ -4,6 +4,7 @@ namespace Emergence\CMS;
 
 use DB;
 use Emergence\People\User;
+use QueryException;
 
 class BlogPost extends AbstractContent
 {
@@ -13,41 +14,21 @@ class BlogPost extends AbstractContent
     public static $pluralNoun = 'blog posts';
     public static $collectionRoute = '/blog';
 
-    /**
-     * Hide posts whose author's AccountLevel is Disabled, as if each had the
-     * Status Hidden: they are left out of lists, search, tags and the
-     * sitemap, and only Staff can open one. Posts without an author, or whose
-     * author has no record anymore, stay visible.
-     *
-     * Off by default; a site turns it on in
-     * php-config/Emergence/CMS/BlogPost.config.d/*.php
-     *
-     * @var bool
-     */
-    public static $hideDisabledAuthors = false;
-
     /** @var array<int, true>|null */
     protected static $_disabledAuthorIds;
 
+    /**
+     * Posts by someone Disabled are hidden, as if each had the Status Hidden.
+     * Those without an author, or whose author has no record anymore, are not.
+     */
     protected function isHiddenWithAuthor(): bool
     {
-        if (!self::$hideDisabledAuthors) {
-            return false;
-        }
-
-        $authorId = (int)$this->getValue('AuthorID');
-
-        return $authorId !== 0 && isset(self::getDisabledAuthorIds()[$authorId]);
+        return isset(self::getDisabledAuthorIds()[(int)$this->getValue('AuthorID')]);
     }
 
     public static function addAuthorConditions(array $conditions): array
     {
-        if (self::$hideDisabledAuthors) {
-            // load these ahead of the list, whose records are each checked
-            // against them as they get instantiated: a query between a list's
-            // and DB::foundRows() would change what the latter returns
-            self::getDisabledAuthorIds();
-
+        if (self::getDisabledAuthorIds() !== []) {
             $conditions[] = sprintf('AuthorID IS NULL OR AuthorID NOT IN (%s)', self::getDisabledAuthorsQuery());
         }
 
@@ -55,18 +36,22 @@ class BlogPost extends AbstractContent
     }
 
     /**
-     * SQL condition on the tag_items table for items that aren't posts hidden
-     * along with their author, regardless of $hideDisabledAuthors
+     * Like addAuthorConditions, for a list of tag items
      */
-    public static function getTagItemCondition(): string
+    public static function addTagItemConditions(array $conditions): array
     {
-        return sprintf(
-            'ContextClass IS NULL OR ContextClass != %s OR ContextID IS NULL OR ContextID NOT IN (SELECT ID FROM `%s` WHERE Class IN %s AND AuthorID IN (%s))',
-            static::quoteValue(self::getStaticRootClass()),
-            self::$tableName,
-            static::quoteValue(self::getPostClasses()),
-            self::getDisabledAuthorsQuery()
-        );
+        // things other than posts can be tagged before there is a table of posts
+        if (self::getDisabledAuthorIds() !== [] && DB::oneValue('SELECT 1 FROM `%s` LIMIT 1', self::$tableName) !== false) {
+            $conditions[] = sprintf(
+                '(ContextClass = %s AND ContextID IN (SELECT ID FROM `%s` WHERE Class IN %s AND AuthorID IN (%s))) IS NOT TRUE',
+                static::quoteValue(self::getStaticRootClass()),
+                self::$tableName,
+                static::quoteValue(self::getPostClasses()),
+                self::getDisabledAuthorsQuery()
+            );
+        }
+
+        return $conditions;
     }
 
     /**
@@ -89,14 +74,26 @@ class BlogPost extends AbstractContent
 
     /**
      * IDs of everyone Disabled, as keys: read once per request, so that a list
-     * of posts takes one query rather than one per author
+     * of posts takes one query rather than one per author. Empty where the
+     * table of people, or its AccountLevel column, does not exist yet.
      *
      * @return array<int, true>
      */
-    protected static function getDisabledAuthorIds(): array
+    public static function getDisabledAuthorIds(): array
     {
         if (self::$_disabledAuthorIds === null) {
-            self::$_disabledAuthorIds = array_fill_keys(array_map(intval(...), DB::allValues('ID', self::getDisabledAuthorsQuery())), true);
+            try {
+                $ids = DB::allValues('ID', self::getDisabledAuthorsQuery());
+            } catch (QueryException $e) {
+                // 1054: unknown column
+                if ($e->getCode() !== 1054) {
+                    throw $e;
+                }
+
+                $ids = [];
+            }
+
+            self::$_disabledAuthorIds = array_fill_keys(array_map(intval(...), $ids), true);
         }
 
         return self::$_disabledAuthorIds;

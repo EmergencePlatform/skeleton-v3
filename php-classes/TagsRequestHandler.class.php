@@ -61,10 +61,8 @@ class TagsRequestHandler extends RecordsRequestHandler
         }
 
         // as in lists of posts, Staff can ask to see all
-        $showAll = !in_array($_GET['showall'] ?? '', ['', '0'], true) && $GLOBALS['Session']->hasAccountLevel('Staff');
-
-        if (BlogPost::$hideDisabledAuthors && !$showAll) {
-            $conditions[] = BlogPost::getTagItemCondition();
+        if (in_array($_GET['showall'] ?? '', ['', '0'], true) || !$GLOBALS['Session']->hasAccountLevel('Staff')) {
+            $conditions = BlogPost::addTagItemConditions($conditions);
         }
 
         return static::respond('tagItems', [
