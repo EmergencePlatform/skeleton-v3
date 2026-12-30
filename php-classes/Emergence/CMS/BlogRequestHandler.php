@@ -23,6 +23,7 @@ class BlogRequestHandler extends AbstractRequestHandler
     ];
 
     public static $browseLimitDefault = 25;
+    public static $browseLimitMax = 100;
 
     public static function handleBrowseRequest($options = [], $conditions = [], $responseID = null, $responseData = [])
     {
