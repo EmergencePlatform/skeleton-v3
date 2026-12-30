@@ -282,7 +282,7 @@ class Media extends ActiveRecord
 
                 $exifData = $this->MIMEType == 'image/jpeg' ? static::readExifData($fileData) : false;
 
-                static::reserveImageMemory($fileData, !empty($exifData['Orientation']) && $exifData['Orientation'] > 2);
+                static::reserveImageMemory($fileData, ($exifData['Orientation'] ?? 0) > 2);
 
                 $image = imagecreatefromstring($fileData);
 
@@ -904,7 +904,7 @@ class Media extends ActiveRecord
      */
     protected static function reserveImageMemory($fileData, $rotated = false): void
     {
-        $limit = ini_parse_quantity((string) ini_get('memory_limit'));
+        $limit = ini_parse_quantity(ini_get('memory_limit'));
 
         if ($limit <= 0 || !$info = @getimagesizefromstring($fileData)) {
             return;
