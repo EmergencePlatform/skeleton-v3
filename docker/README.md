@@ -32,7 +32,8 @@ entrypoint execs [multirun](https://github.com/nicolas-van/multirun)
 process as a first-class child:
 
 - `php-fpm -F`
-- `nginx -g 'daemon off;'`
+- `nginx -g 'daemon off;'` (access log to the container's stdout, error log to
+  its stderr)
 - `mysqld` (only when `DB_HOST` is unset — logs to the container log; the
   provisioning instance's log stays in `/var/log/mysqld.log`)
 - `tools/cron-events.sh` (only when `CRON_EVENTS` != 0)

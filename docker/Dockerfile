@@ -114,6 +114,15 @@ RUN --mount=type=secret,id=composer_auth,target=/root/.composer/auth.json \
 COPY web/index.php /opt/emergence/web/index.php
 COPY nginx/default.conf /etc/nginx/sites-available/default
 
+# nginx logs go to the container's output, not to files: nothing rotates files
+# in here, and where the container filesystem is memory-backed they count
+# against its memory. Symlinks (as in the official nginx image) rather than
+# access_log/error_log directives in default.conf, because Debian's nginx.conf
+# and nginx's compiled-in startup default name these paths too, outside any
+# server block.
+RUN ln -sf /dev/stdout /var/log/nginx/access.log \
+    && ln -sf /dev/stderr /var/log/nginx/error.log
+
 # post-seed maintenance: recreate the FULLTEXT indexes the search feature
 # needs (seeded DBs carry the source schema's fulltext indexes, which don't
 # match what the modernized search MATCHes). Run against the target DB after
