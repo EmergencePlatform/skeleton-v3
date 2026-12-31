@@ -94,6 +94,12 @@ renders on this skeleton (JarvusInnovations/emergence-skeleton#192).
   Flysystem 1. Site code calling Flysystem methods directly on
   `Storage::getFilesystem()` must use Flysystem 3 names (`fileExists`,
   `writeStream`, `fileSize`, `UnableToReadFile`...).
+- **All media in remote storage is served by redirect.** `/media/open/*` and
+  `/media/download/*` answer `302` to a signed storage URL whatever the file
+  size (it was 30 MiB and up). Clients must follow redirects, and scripts that
+  read media need a CORS policy on the bucket. Restore the old limit with
+  `MediaRequestHandler::$redirectMinBytes = 31457280;`. See
+  [docker/README.md](./docker/README.md#media-redirects).
 - **opcache does not re-check file timestamps** in the runtime image
   (`PHP_OPCACHE_VALIDATE_TIMESTAMPS=1` restores it for bind-mounted trees).
 

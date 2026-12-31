@@ -80,13 +80,36 @@ instance serves a site, or when a CLI process writes:
 | ActiveRecord row cache (`$useCache` models, people included), tag-item lists, advisee counts | Keys carry a per-table write generation, so a write through *this* instance (ActiveRecord or raw SQL) retires them at once. A write on another instance, from the CLI or straight to MySQL is seen only after the TTL (300 s); for people that includes account level and status of an existing session. Logins and password checks always read the database |
 | Minified JS/CSS bundles, event-handler lists, class config, Sencha package lists | Derived from files in the immutable image: safe |
 | Locale lists, RSS/feed/social widgets, storage auth tokens, DB time-zone support | Have their own TTL or are per-instance by nature: safe |
-| Signed URLs that large media redirect to (`media-url/*`) | Expire five minutes before the signature does; each instance signs its own: safe |
+| Signed URLs that media redirect to (`media-url/*`) | Kept for half the life of the signature; each instance signs its own: safe |
 | Content-block HTML (`content-block-html/*`), deactivated-people IDs | Cleared on save, no TTL: an edit on one instance (or from the CLI) is not seen by another until it restarts. Unsafe with more than one instance |
 | Single sign-on request store backed by `Cache` | An authentication request issued by one instance and answered on another fails (the id is not in that instance's cache), and the replay check only sees its own instance. Use a database-backed store with more than one instance |
 
 opcache runs with `validate_timestamps = 0`: code never changes under a
 running container. Set `PHP_OPCACHE_VALIDATE_TIMESTAMPS=1` when serving a
 bind-mounted tree that does change.
+
+## Media redirects
+
+With media in remote storage, `/media/open/*` and `/media/download/*` check
+read access, then answer `302` to a signed storage URL, for files of any size.
+Settings, on `MediaRequestHandler` in `php-config`:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `$redirectMinBytes` | `0` | smallest file to redirect; smaller ones are streamed through PHP. `null` or `false` streams every file |
+| `$redirectUrlTtl` | `3600` | seconds a signed URL works for |
+| `$redirectCacheTtl` | `120` | seconds a browser may reuse the redirect |
+
+- **Permission to sign.** With Application Default Credentials on Cloud Run or
+  GCE, the runtime service account needs `iam.serviceAccounts.signBlob` on
+  itself (role `roles/iam.serviceAccountTokenCreator`). Without it, each request
+  logs a warning (`Could not sign a URL for media storage`) and streams the
+  file, which fails on Cloud Run for files over 32 MiB.
+- **A signed URL works for anyone who has it** until it expires.
+- **Scripts that read media with `fetch()` or draw it to a canvas** now read
+  from the storage host, so the bucket needs a CORS policy for the site's
+  origin. Plain images, players, links and downloads do not. A site with a
+  Content-Security-Policy must allow the storage host in it for all of them.
 
 ## Scheduled events
 

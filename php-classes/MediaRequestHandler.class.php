@@ -21,19 +21,26 @@ class MediaRequestHandler extends RecordsRequestHandler
 
     /**
      * Files at least this many bytes are redirected to a signed URL when media
-     * is in remote storage, instead of streamed through PHP. Set 0 to redirect
-     * every file, null or false to redirect none. The default stays under
-     * Cloud Run's 32 MiB limit on HTTP/1 responses.
+     * is in remote storage, instead of streamed through PHP. The default, 0,
+     * redirects every file. Set null or false to redirect none, or a size to
+     * stream smaller files; keep that under 32 MiB on Cloud Run, which fails
+     * larger HTTP/1 responses.
      *
      * @var int|false|null
      */
-    public static $redirectMinBytes = 31457280; // 30 MiB
+    public static $redirectMinBytes = 0;
 
     /**
      * Seconds a signed URL works for. A player seeks with the same URL, so
-     * this should outlast playback.
+     * half of this should outlast playback: a URL is reused for the first half.
      */
     public static $redirectUrlTtl = 3600;
+
+    /**
+     * Seconds a browser may reuse a redirect without asking again, up to a
+     * quarter of $redirectUrlTtl. Set 0 to have it ask every time.
+     */
+    public static $redirectCacheTtl = 120;
 
     public static $searchConditions = [
         'Caption' => [
@@ -281,7 +288,8 @@ class MediaRequestHandler extends RecordsRequestHandler
             $size = Emergence\Site\Storage::fileSize($fs, $filePath);
 
             static::redirectToStorage($Media, $variant, $size, [
-                'responseType' => $Media->getMIMEType($variant)
+                'responseType' => $Media->getMIMEType($variant),
+                'responseDisposition' => 'inline'
             ]);
 
             $fp = $size === null ? null : Emergence\Site\Storage::readStream($fs, $filePath);
@@ -346,10 +354,12 @@ class MediaRequestHandler extends RecordsRequestHandler
     }
 
     /**
-     * Redirect to a signed storage URL and end the request when a file is too
-     * big to stream. Returns, so the caller streams it as usual, when the file
-     * is below $redirectMinBytes or missing, or when storage is local or
-     * cannot sign.
+     * Redirect to a signed storage URL and end the request. Returns, so the
+     * caller streams the file as usual, when it is below $redirectMinBytes or
+     * missing, or when storage is local or cannot sign.
+     *
+     * A HEAD request is answered here instead: the signature covers the
+     * method, so storage would refuse HEAD on a URL signed for GET.
      *
      * The URL works for anyone who has it until it expires, so only call this
      * after checking read access. Storage answers Range requests itself.
@@ -364,15 +374,40 @@ class MediaRequestHandler extends RecordsRequestHandler
             return;
         }
 
+        if (!Emergence\Site\Storage::isRemote('media')) {
+            return;
+        }
+
+        // the browser may keep the redirect for a while, but it must not
+        // outlive the signature, and a shared cache could hand it to someone
+        // without read access
+        $maxAge = min((int) static::$redirectCacheTtl, intdiv(static::$redirectUrlTtl, 4));
+        $cacheControl = $maxAge > 0 ? "private, max-age=$maxAge" : 'private, no-store';
+
+        if ($_SERVER['REQUEST_METHOD'] === 'HEAD') {
+            header_remove('Expires');
+            header_remove('Pragma');
+            header('Cache-Control: '.$cacheControl);
+            header('Content-Type: '.$signingOptions['responseType']);
+            header('Content-Length: '.$size);
+            header('Accept-Ranges: bytes');
+
+            if (isset($signingOptions['responseDisposition'])) {
+                header('Content-Disposition: '.$signingOptions['responseDisposition']);
+            }
+
+            exit();
+        }
+
         // the older signing version leaves these response headers unsigned and
         // unescaped in the URL, which a filename with & or # would break
         $signingOptions['version'] = 'v4';
 
-        // signing can take a call to the cloud provider, so reuse a URL until
-        // five minutes before it expires. Read access was checked for this
-        // request already; the cache only saves the signing.
+        // signing can take a call to the cloud provider, so reuse a URL for the
+        // first half of its life. Read access was checked for this request
+        // already; the cache only saves the signing.
         $cacheKey = sprintf('media-url/%u/%s', $Media->getValue('ID'), md5(serialize([$variant, $signingOptions, static::$redirectUrlTtl])));
-        $cacheTtl = static::$redirectUrlTtl - 300;
+        $cacheTtl = intdiv(static::$redirectUrlTtl, 2);
         $url = $cacheTtl > 0 ? Cache::fetch($cacheKey) : false;
 
         if (!is_string($url)) {
@@ -387,13 +422,30 @@ class MediaRequestHandler extends RecordsRequestHandler
             }
         }
 
-        // a cached redirect would outlive the signature, and a shared cache
-        // could hand it to someone without read access
         header_remove('Expires');
         header_remove('Pragma');
-        header('Cache-Control: private, no-store');
+        header('Cache-Control: '.$cacheControl);
         header('Location: '.$url, true, 302);
         exit();
+    }
+
+    /**
+     * A Content-Disposition value that downloads as $filename (RFC 6266).
+     *
+     * Storage gets this value in the signed URL, so it must be a valid header:
+     * a caption used as a filename can hold line breaks or non-ASCII text.
+     */
+    protected static function getAttachmentDisposition(string $filename): string
+    {
+        $filename = trim((string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', mb_scrub($filename, 'UTF-8')));
+        $ascii = (string) preg_replace('/[^\x20-\x7E]/u', '_', $filename);
+        $disposition = 'attachment; filename="'.str_replace(['"', '\\'], '', $ascii).'"';
+
+        if ($ascii !== $filename) {
+            $disposition .= "; filename*=UTF-8''".rawurlencode($filename);
+        }
+
+        return $disposition;
     }
 
     /**
@@ -515,7 +567,7 @@ class MediaRequestHandler extends RecordsRequestHandler
         $storagePath = $Media->getStoragePath();
 
         $size = Emergence\Site\Storage::fileSize($fs, $storagePath);
-        $disposition = 'attachment; filename="'.str_replace('"', '', $filename).'"';
+        $disposition = static::getAttachmentDisposition((string) $filename);
 
         static::redirectToStorage($Media, 'original', $size, [
             'responseType' => $Media->MIMEType,
