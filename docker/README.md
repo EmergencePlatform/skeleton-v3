@@ -58,9 +58,25 @@ connection errors/502s until nginx, php-fpm, and mysqld are all up.
 | `MEDIA_GCS_BUCKET` (+ADC) | GCS-backed media; unset = local scratch |
 | `CRON_EVENTS` | default 1: run the named-cron-events scheduler (below). Set `0` to disable |
 | `PHP_OPCACHE_VALIDATE_TIMESTAMPS` | default 0 (immutable image). Set `1` to have opcache notice changed files in a bind-mounted tree |
+| `FPM_MAX_CHILDREN` | default 20: most PHP requests one container handles at a time (below). Minimum 10 |
 | `CRON_HOURLY_MINUTE` | minute-of-hour the `hourly` event fires (UTC, zero-padded `MM`; default `20`) |
 | `CRON_DAILY_TIME` | time-of-day the `daily` event fires (UTC `HH:MM`; default `02:40`) |
 | `CRON_WEEKLY_DAY` / `CRON_WEEKLY_TIME` | ISO day-of-week (1=Mon..7=Sun; default `7`) and time-of-day (UTC `HH:MM`; default `03:10`) the `weekly` event fires |
+
+## PHP workers
+
+`FPM_MAX_CHILDREN` sets php-fpm's `pm.max_children`. The start and spare
+worker counts stay fixed (6 at start, 4 to 10 idle), and php-fpm adds workers
+up to the limit as requests arrive.
+
+- **Use 10 or more.** Below 10 (the idle maximum), or with an empty or
+  non-numeric value, php-fpm refuses to start and the container exits.
+- **Match the platform's concurrency.** Requests allowed per instance (Cloud
+  Run's `--concurrency`) should not be much above the worker count. The extra
+  ones wait inside the container instead of going to another instance.
+- **Watch memory after raising it.** A worker peaks at about 60-90 MB, so 40
+  busy workers can need 2.4-3.6 GB. Each busy worker also holds a database
+  connection.
 
 ## Caches
 
